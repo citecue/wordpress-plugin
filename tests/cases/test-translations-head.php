@@ -220,31 +220,39 @@ class Test_Citecue_Translations_Head extends Citecue_Test_Case {
 	/**
 	 * Printing the group costs the same number of queries however many
 	 * members it has: member meta and posts are primed in bulk, not read one
-	 * by one.
+	 * by one. Counts are measured against a post with no group, so queries
+	 * other plugins add to every render (WooCommerce reads its page options)
+	 * cancel out instead of eating into a fixed budget.
 	 *
 	 * @return void
 	 */
 	public function test_hreflang_query_count_does_not_grow_with_the_group() {
+		$alone = $this->main();
 		$small = $this->main();
 		$this->sibling( $small, 'pl' );
-		$this->sibling( $small, 'de' );
 		$large = $this->main();
-		foreach ( array( 'pl', 'de', 'fr', 'es', 'it' ) as $code ) {
+		$codes = array( 'pl', 'de', 'fr', 'es', 'it', 'nl', 'pt', 'sv' );
+		foreach ( $codes as $code ) {
 			$this->sibling( $large, $code );
 		}
 
-		$small_count = $this->queries_printing_head( $small );
-		$large_count = $this->queries_printing_head( $large );
+		list( $alone_count )              = $this->queries_printing_head( $alone );
+		list( $small_count, $small_html ) = $this->queries_printing_head( $small );
+		list( $large_count, $large_html ) = $this->queries_printing_head( $large );
+
+		// The counts below mean something only if the group was printed.
+		$this->assertSame( 3, substr_count( $small_html, 'hreflang=' ), 'Main, one sibling and x-default.' );
+		$this->assertSame( count( $codes ) + 2, substr_count( $large_html, 'hreflang=' ) );
 
 		$this->assertSame( $small_count, $large_count, 'Queries must not grow with the group.' );
-		$this->assertLessThan( 12, $large_count );
+		$this->assertLessThanOrEqual( 5, $large_count - $alone_count, 'A group costs a few bulk queries over a post without one.' );
 	}
 
 	/**
-	 * Total queries to print a post's wp_head with cold caches.
+	 * Total queries to print a post's wp_head with cold caches, and the head.
 	 *
 	 * @param int $post_id Post id.
-	 * @return int
+	 * @return array{0: int, 1: string}
 	 */
 	private function queries_printing_head( $post_id ) {
 		$this->go_to( get_permalink( $post_id ) );
@@ -264,9 +272,9 @@ class Test_Citecue_Translations_Head extends Citecue_Test_Case {
 		add_filter( 'query', $filter );
 		ob_start();
 		do_action( 'wp_head' );
-		ob_end_clean();
+		$html = (string) ob_get_clean();
 		remove_filter( 'query', $filter );
-		return $count;
+		return array( $count, $html );
 	}
 
 	/**
