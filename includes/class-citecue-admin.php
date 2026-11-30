@@ -1044,7 +1044,7 @@ class Citecue_Admin {
 								/* translators: 1: number of status changes, 2: date of the most recent one. */
 								esc_html( _n( '%1$d status change could not be delivered to CiteCue (last on %2$s).', '%1$d status changes could not be delivered to CiteCue (last on %2$s).', $given_up['count'], 'citecue-ai-auto-fix' ) ),
 								(int) $given_up['count'],
-								esc_html( date_i18n( get_option( 'date_format' ), $given_up['last'] ) )
+								esc_html( wp_date( get_option( 'date_format' ), $given_up['last'] ) )
 							);
 							?>
 						</td>
