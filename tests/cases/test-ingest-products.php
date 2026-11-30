@@ -70,6 +70,27 @@ class Test_Citecue_Ingest_Products extends Citecue_Test_Case {
 	}
 
 	/**
+	 * Products are never reported, so their push carries no status counter and
+	 * leaves no reporter bookkeeping.
+	 *
+	 * @return void
+	 */
+	public function test_a_product_push_carries_no_report_counter_and_no_bookkeeping() {
+		$response = $this->push(
+			array(
+				'type'  => 'product',
+				'title' => 'Acme Widget',
+			)
+		);
+
+		$this->assertArrayNotHasKey( 'seq', $response->get_data() );
+		$meta = get_post_meta( $response->get_data()['post_id'] );
+		foreach ( array_keys( $meta ) as $key ) {
+			$this->assertStringStartsNotWith( '_citecue_report', $key );
+		}
+	}
+
+	/**
 	 * @return void
 	 */
 	public function test_product_terms_use_the_product_taxonomies() {

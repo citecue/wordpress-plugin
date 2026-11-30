@@ -357,28 +357,33 @@ class Citecue_Ingest {
 
 		// The push replaced the text and the status: nothing is waiting to be
 		// reported any more, and what was last reported is what was just pushed.
-		$this->plugin->reporter->after_push( $post_id );
+		// Posts and pages only: the reporter never tracks a product.
+		$reported = in_array( $post_type, array( 'post', 'page' ), true );
+		if ( $reported ) {
+			$this->plugin->reporter->after_push( $post_id );
+		}
 
-		$response = rest_ensure_response(
-			array(
-				'created'   => ! $existing_id,
-				'updated'   => (bool) $existing_id,
-				'post_id'   => $post_id,
-				'status'    => get_post_status( $post_id ),
-				'permalink' => get_permalink( $post_id ),
-				// Where this post's status-report counter stands. CiteCue records
-				// it as its baseline, so a report built before this push and
-				// delivered after it is recognised as out of date.
-				'seq'       => $this->plugin->reporter->current_seq( $post_id ),
-				'edit_link' => add_query_arg(
-					array(
-						'post'   => $post_id,
-						'action' => 'edit',
-					),
-					admin_url( 'post.php' )
+		$data = array(
+			'created'   => ! $existing_id,
+			'updated'   => (bool) $existing_id,
+			'post_id'   => $post_id,
+			'status'    => get_post_status( $post_id ),
+			'permalink' => get_permalink( $post_id ),
+			'edit_link' => add_query_arg(
+				array(
+					'post'   => $post_id,
+					'action' => 'edit',
 				),
-			)
+				admin_url( 'post.php' )
+			),
 		);
+		if ( $reported ) {
+			// Where this post's status-report counter stands. CiteCue records
+			// it as its baseline, so a report built before this push and
+			// delivered after it is recognised as out of date.
+			$data['seq'] = $this->plugin->reporter->current_seq( $post_id );
+		}
+		$response = rest_ensure_response( $data );
 		$response->set_status( $existing_id ? 200 : 201 );
 		return $response;
 	}
