@@ -1349,6 +1349,94 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 		$this->assertSame( 'publish', get_post_status( $kept ) );
 	}
 
+	// ---------------------------------------------------------------------
+	// Re-arming the drain.
+	// ---------------------------------------------------------------------
+
+	/**
+	 * @return void
+	 */
+	public function test_reactivating_schedules_the_drain_for_marks_still_pending() {
+		$this->reporter->mark( $this->make_post() );
+		Citecue_Plugin::deactivate();
+		$this->assertFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+
+		Citecue_Plugin::activate();
+
+		$this->assertNotFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_the_daily_sync_re_arms_the_drain_only_when_something_is_pending() {
+		$this->http->queue_error( 'crawlers' );
+		$this->http->queue_error( 'config' );
+		$this->plugin->daily_sync();
+		$this->assertFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ), 'Nothing pending: nothing scheduled.' );
+
+		$id = $this->make_post();
+		$this->reporter->mark( $id );
+		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
+		$this->plugin->daily_sync();
+		$this->assertNotFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_stored_delete_report_alone_re_arms_the_drain() {
+		$id = $this->make_post();
+		wp_delete_post( $id, true );
+		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
+
+		$this->reporter->ensure_drain_scheduled();
+
+		$this->assertNotFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_ensuring_the_drain_leaves_an_existing_event_alone() {
+		$this->reporter->mark( $this->make_post() );
+		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
+		wp_schedule_single_event( self::T0 + 900, Citecue_Status_Reporter::DRAIN_HOOK );
+
+		$this->reporter->ensure_drain_scheduled();
+
+		$this->assertSame( self::T0 + 900, wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_switching_content_pushes_on_re_arms_the_drain() {
+		$this->reporter->mark( $this->make_post() );
+		$this->plugin->settings->update( array( 'ingest_enabled' => false ) );
+		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
+
+		$this->plugin->settings->update( array( 'ingest_enabled' => true ) );
+
+		$this->assertNotFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_drain_while_reporting_is_off_keeps_the_marks_and_retries_later() {
+		$id = $this->make_post();
+		$this->reporter->mark( $id );
+		$this->plugin->settings->update( array( 'ingest_enabled' => false ) );
+		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
+
+		$this->reporter->drain();
+
+		$this->assertSame( 0, $this->http->count( 'content_status' ) );
+		$this->assertTrue( $this->is_pending( $id ) );
+		$this->assertSame( self::T0 + DAY_IN_SECONDS, wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
 	/**
 	 * The drain does nothing once the site is no longer connected.
 	 *

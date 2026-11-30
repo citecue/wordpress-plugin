@@ -106,6 +106,57 @@ class Citecue_Status_Reporter {
 		add_action( 'before_delete_post', array( $this, 'on_before_delete_post' ), 10, 2 );
 		add_action( 'post_updated', array( $this, 'on_post_updated' ), 10, 3 );
 		add_action( self::DRAIN_HOOK, array( $this, 'drain' ) );
+		add_action( 'update_option_' . Citecue_Settings::OPTION, array( $this, 'on_settings_updated' ), 10, 2 );
+	}
+
+	/**
+	 * Settings saved: when content pushes just went from off to on, marks that
+	 * waited out the pause get their drain back.
+	 *
+	 * @param mixed $old_value Old settings.
+	 * @param mixed $value     New settings.
+	 * @return void
+	 */
+	public function on_settings_updated( $old_value, $value ) {
+		$was = is_array( $old_value ) && ! empty( $old_value['ingest_enabled'] );
+		$now = is_array( $value ) && ! empty( $value['ingest_enabled'] );
+		if ( $now && ! $was ) {
+			$this->ensure_drain_scheduled();
+		}
+	}
+
+	/**
+	 * Whether anything waits to be reported: a pending mark or a stored delete
+	 * report.
+	 *
+	 * @return bool
+	 */
+	private function has_pending() {
+		global $wpdb;
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- an existence check over the queue.
+		$mark = $wpdb->get_var( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s LIMIT 1", self::META_PENDING ) );
+		if ( null !== $mark ) {
+			return true;
+		}
+		$option = $wpdb->get_var( $wpdb->prepare( "SELECT option_id FROM {$wpdb->options} WHERE option_name LIKE %s LIMIT 1", $wpdb->esc_like( self::DELETED_OPTION_PREFIX ) . '%' ) );
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		return null !== $option;
+	}
+
+	/**
+	 * Idempotent: schedules the drain when it has no event and something is
+	 * waiting. Called from activation, the daily sync and the settings save, so
+	 * a drain that died mid-run, a cron cleaner, or a deactivate/reactivate
+	 * can't leave marks stranded until some other post changes.
+	 *
+	 * @return void
+	 */
+	public function ensure_drain_scheduled() {
+		if ( false !== wp_next_scheduled( self::DRAIN_HOOK ) || ! $this->has_pending() ) {
+			return;
+		}
+		wp_schedule_single_event( $this->now(), self::DRAIN_HOOK );
 	}
 
 	/**
@@ -522,6 +573,11 @@ class Citecue_Status_Reporter {
 	 */
 	public function drain() {
 		if ( ! $this->is_reporting_enabled() ) {
+			// Reporting is paused (disconnected, pushes off, http site). Keep
+			// the marks, and look again in a day.
+			if ( false === wp_next_scheduled( self::DRAIN_HOOK ) && $this->has_pending() ) {
+				wp_schedule_single_event( $this->now() + DAY_IN_SECONDS, self::DRAIN_HOOK );
+			}
 			return;
 		}
 
