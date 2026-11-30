@@ -282,44 +282,52 @@ class Citecue_Ingest {
 			);
 		}
 
-		if ( 'product' === $post_type ) {
-			$post_id = $this->upsert_product( $existing_id, $params, $title, $content, $status );
-			if ( is_wp_error( $post_id ) ) {
-				return $post_id;
-			}
-		} else {
-			$postarr = array(
-				'post_title'   => $title,
-				'post_content' => $content,
-				'post_status'  => $status,
-				'post_type'    => $post_type,
-				'post_author'  => $this->resolve_author(),
-			);
-			if ( isset( $params['excerpt'] ) ) {
-				$postarr['post_excerpt'] = sanitize_textarea_field( (string) $params['excerpt'] );
-			}
-			if ( isset( $params['slug'] ) && '' !== (string) $params['slug'] ) {
-				$postarr['post_name'] = sanitize_title( (string) $params['slug'] );
-			}
-			if ( $existing_id ) {
-				$postarr['ID'] = $existing_id;
-			}
+		// CiteCue knows what it is writing, so the status reporter must not send
+		// it back as a change made in WordPress. Resumed in `finally`: every
+		// error return below, and an exception from a filter, still lets go.
+		$this->plugin->reporter->suspend();
+		try {
+			if ( 'product' === $post_type ) {
+				$post_id = $this->upsert_product( $existing_id, $params, $title, $content, $status );
+				if ( is_wp_error( $post_id ) ) {
+					return $post_id;
+				}
+			} else {
+				$postarr = array(
+					'post_title'   => $title,
+					'post_content' => $content,
+					'post_status'  => $status,
+					'post_type'    => $post_type,
+					'post_author'  => $this->resolve_author(),
+				);
+				if ( isset( $params['excerpt'] ) ) {
+					$postarr['post_excerpt'] = sanitize_textarea_field( (string) $params['excerpt'] );
+				}
+				if ( isset( $params['slug'] ) && '' !== (string) $params['slug'] ) {
+					$postarr['post_name'] = sanitize_title( (string) $params['slug'] );
+				}
+				if ( $existing_id ) {
+					$postarr['ID'] = $existing_id;
+				}
 
-			/**
-			 * Filters the post array before a CiteCue push is inserted/updated.
-			 * Posts and pages only — products go through WooCommerce's CRUD.
-			 *
-			 * @param array $postarr wp_insert_post() arguments.
-			 * @param array $params  Raw (unsanitized) request payload.
-			 */
-			$postarr = apply_filters( 'citecue_ingest_postarr', $postarr, $params );
+				/**
+				 * Filters the post array before a CiteCue push is inserted/updated.
+				 * Posts and pages only — products go through WooCommerce's CRUD.
+				 *
+				 * @param array $postarr wp_insert_post() arguments.
+				 * @param array $params  Raw (unsanitized) request payload.
+				 */
+				$postarr = apply_filters( 'citecue_ingest_postarr', $postarr, $params );
 
-			$result = $existing_id ? wp_update_post( $postarr, true ) : wp_insert_post( $postarr, true );
-			if ( is_wp_error( $result ) ) {
-				$result->add_data( array( 'status' => 500 ) );
-				return $result;
+				$result = $existing_id ? wp_update_post( $postarr, true ) : wp_insert_post( $postarr, true );
+				if ( is_wp_error( $result ) ) {
+					$result->add_data( array( 'status' => 500 ) );
+					return $result;
+				}
+				$post_id = (int) $result;
 			}
-			$post_id = (int) $result;
+		} finally {
+			$this->plugin->reporter->resume();
 		}
 
 		if ( 'post' === $post_type || 'product' === $post_type ) {
@@ -347,6 +355,10 @@ class Citecue_Ingest {
 		$stored = get_post( $post_id );
 		update_post_meta( $post_id, '_citecue_content_hash', md5( $stored ? $stored->post_content : '' ) );
 
+		// The push replaced the text and the status: nothing is waiting to be
+		// reported any more, and what was last reported is what was just pushed.
+		$this->plugin->reporter->after_push( $post_id );
+
 		$response = rest_ensure_response(
 			array(
 				'created'   => ! $existing_id,
@@ -354,6 +366,10 @@ class Citecue_Ingest {
 				'post_id'   => $post_id,
 				'status'    => get_post_status( $post_id ),
 				'permalink' => get_permalink( $post_id ),
+				// Where this post's status-report counter stands. CiteCue records
+				// it as its baseline, so a report built before this push and
+				// delivered after it is recognised as out of date.
+				'seq'       => $this->plugin->reporter->current_seq( $post_id ),
 				'edit_link' => add_query_arg(
 					array(
 						'post'   => $post_id,
@@ -523,12 +539,9 @@ class Citecue_Ingest {
 	 * @return bool
 	 */
 	private function edited_locally( $post_id ) {
-		$last_hash = (string) get_post_meta( $post_id, '_citecue_content_hash', true );
-		if ( '' === $last_hash ) {
-			return false;
-		}
-		$post = get_post( $post_id );
-		return $post && md5( $post->post_content ) !== $last_hash;
+		// One test, shared with the status reporter, so "edited" means the same
+		// thing when CiteCue refuses a push and when it is told about an edit.
+		return Citecue_Status_Reporter::content_edited( get_post( $post_id ) );
 	}
 
 	/**

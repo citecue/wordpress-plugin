@@ -37,6 +37,40 @@ class Test_Citecue_Ingest_Content extends Citecue_Test_Case {
 	}
 
 	/**
+	 * Puts the reporter's cron spawner back.
+	 *
+	 * @return void
+	 */
+	public function tear_down() {
+		$this->plugin->reporter->set_spawner( null );
+		parent::tear_down();
+	}
+
+	/**
+	 * Makes the site one that reports status changes (https, connected), with a
+	 * cron spawner that goes nowhere.
+	 *
+	 * @return void
+	 */
+	private function report_status_changes() {
+		update_option( 'home', 'https://example.org' );
+		update_option( 'siteurl', 'https://example.org' );
+		$this->plugin->settings->update( array( 'api_key' => self::API_KEY ) );
+		$this->plugin->reporter->set_spawner( '__return_null' );
+	}
+
+	/**
+	 * Whether a post has a pending status report.
+	 *
+	 * @param int $id Post ID.
+	 * @return bool
+	 */
+	private function has_pending_report( $id ) {
+		wp_cache_delete( $id, 'post_meta' );
+		return '' !== (string) get_post_meta( $id, Citecue_Status_Reporter::META_PENDING, true );
+	}
+
+	/**
 	 * @return void
 	 */
 	public function test_a_push_creates_a_draft_post() {
@@ -287,6 +321,136 @@ class Test_Citecue_Ingest_Content extends Citecue_Test_Case {
 
 		$this->assertSame( 200, $response->get_status() );
 		$this->assertStringContainsString( 'Pushed again.', get_post( $id )->post_content );
+	}
+
+	/**
+	 * CiteCue already knows what it just sent: a push that publishes or updates a
+	 * post must not come back as a status report.
+	 *
+	 * @return void
+	 */
+	public function test_a_push_does_not_report_its_own_changes() {
+		$this->report_status_changes();
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'publish' ) );
+		$id = $this->push( array( 'source' => 'citecue_autofix:optp_1' ) )->get_data()['post_id'];
+
+		$this->push(
+			array(
+				'source' => 'citecue_autofix:optp_1',
+				'status' => 'publish',
+				'title'  => 'Retitled',
+			),
+			array( 'timestamp' => time() + 1 )
+		);
+
+		$this->assertSame( 'publish', get_post_status( $id ) );
+		$this->assertFalse( $this->has_pending_report( $id ) );
+
+		// Suspension ends with the push: the next change by a person is reported.
+		wp_update_post(
+			array(
+				'ID'          => $id,
+				'post_status' => 'draft',
+			)
+		);
+		$this->assertTrue( $this->has_pending_report( $id ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_push_that_throws_still_resumes_the_reporter() {
+		$this->report_status_changes();
+		$id = $this->push( array( 'source' => 'citecue_autofix:optp_1' ) )->get_data()['post_id'];
+
+		add_filter(
+			'citecue_ingest_postarr',
+			static function () {
+				throw new RuntimeException( 'boom' );
+			}
+		);
+		try {
+			$this->push( array( 'source' => 'citecue_autofix:optp_1' ), array( 'timestamp' => time() + 1 ) );
+		} catch ( RuntimeException $e ) {
+			unset( $e );
+		}
+
+		wp_update_post(
+			array(
+				'ID'          => $id,
+				'post_status' => 'publish',
+			)
+		);
+		$this->assertTrue( $this->has_pending_report( $id ) );
+	}
+
+	/**
+	 * A push replaces the text and the status, so whatever was waiting to be
+	 * reported is stale and what was last reported is the pushed state.
+	 *
+	 * @return void
+	 */
+	public function test_a_successful_push_clears_the_pending_report_and_resets_what_was_reported() {
+		$this->report_status_changes();
+		$id = $this->push( array( 'source' => 'citecue_autofix:optp_1' ) )->get_data()['post_id'];
+		$this->plugin->reporter->mark( $id );
+		update_post_meta( $id, Citecue_Status_Reporter::META_ATTEMPTS, 2 );
+		update_post_meta( $id, Citecue_Status_Reporter::META_NOT_BEFORE, time() + 900 );
+		update_post_meta( $id, Citecue_Status_Reporter::META_REPORTED_EDITED, '1' );
+
+		$response = $this->push( array( 'source' => 'citecue_autofix:optp_1' ), array( 'timestamp' => time() + 1 ) );
+
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertFalse( $this->has_pending_report( $id ) );
+		$this->assertSame( '', (string) get_post_meta( $id, Citecue_Status_Reporter::META_ATTEMPTS, true ) );
+		$this->assertSame( '', (string) get_post_meta( $id, Citecue_Status_Reporter::META_NOT_BEFORE, true ) );
+		$this->assertSame( '0', get_post_meta( $id, Citecue_Status_Reporter::META_REPORTED_EDITED, true ) );
+		$this->assertSame( get_permalink( $id ), get_post_meta( $id, Citecue_Status_Reporter::META_REPORTED_PERMALINK, true ) );
+	}
+
+	/**
+	 * A push that is refused changes nothing, so what was waiting still is.
+	 *
+	 * @return void
+	 */
+	public function test_a_refused_push_leaves_the_pending_report_alone() {
+		$this->report_status_changes();
+		$id = $this->push( array( 'source' => 'citecue_autofix:optp_1' ) )->get_data()['post_id'];
+		wp_update_post(
+			array(
+				'ID'           => $id,
+				'post_content' => '<p>Rewritten by the site owner.</p>',
+			)
+		);
+		update_post_meta( $id, Citecue_Status_Reporter::META_PENDING, 12345 );
+		update_post_meta( $id, Citecue_Status_Reporter::META_ATTEMPTS, 2 );
+		update_post_meta( $id, Citecue_Status_Reporter::META_REPORTED_EDITED, '1' );
+
+		$response = $this->push( array( 'source' => 'citecue_autofix:optp_1' ), array( 'timestamp' => time() + 1 ) );
+
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( '12345', get_post_meta( $id, Citecue_Status_Reporter::META_PENDING, true ) );
+		$this->assertSame( '2', get_post_meta( $id, Citecue_Status_Reporter::META_ATTEMPTS, true ) );
+		$this->assertSame( '1', get_post_meta( $id, Citecue_Status_Reporter::META_REPORTED_EDITED, true ) );
+	}
+
+	/**
+	 * Each push resets CiteCue's baseline for the post, so the response says
+	 * where the post's report counter stands.
+	 *
+	 * @return void
+	 */
+	public function test_the_response_carries_the_current_report_sequence() {
+		$first = $this->push( array( 'source' => 'citecue_autofix:optp_1' ) );
+		$this->assertSame( 0, $first->get_data()['seq'], 'A post that has never reported starts at 0.' );
+
+		$id = $first->get_data()['post_id'];
+		update_post_meta( $id, Citecue_Status_Reporter::META_SEQ, 7 );
+
+		$second = $this->push( array( 'source' => 'citecue_autofix:optp_1' ), array( 'timestamp' => time() + 1 ) );
+
+		$this->assertSame( 7, $second->get_data()['seq'] );
+		$this->assertSame( 7, $this->plugin->reporter->current_seq( $id ), 'A push does not take a number.' );
 	}
 
 	/**

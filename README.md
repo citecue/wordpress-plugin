@@ -186,9 +186,33 @@ curl -X POST https://your-site.com/wp-json/citecue/v1/content \
   -d "$BODY"
 ```
 
-Responses: `201` created / `200` updated (`{created, updated, post_id, status, permalink, edit_link}`), `400` product push without WooCommerce, `401` bad signature or stale timestamp, `403` ingest disabled, `409` edited locally / SKU exists without `force` / type conflict, `410` push was trashed in WordPress, `429` rate-limited (120/hour, filterable).
+Responses: `201` created / `200` updated (`{created, updated, post_id, status, permalink, seq, edit_link}`; `seq` is the post's status-report counter, see below), `400` product push without WooCommerce, `401` bad signature or stale timestamp, `403` ingest disabled, `409` edited locally / SKU exists without `force` / type conflict, `410` push was trashed in WordPress, `429` rate-limited (120/hour, filterable).
 
 There is also a public handshake endpoint: `GET /wp-json/citecue/v1/health` → `{plugin, version, delivery, ingest, woocommerce}`.
+
+## Status reports (CiteCue posts only)
+
+The plugin tells CiteCue when a post or page it pushed changes in WordPress: published, unpublished (draft, pending, private, scheduled or any custom status), trashed, restored, permanently deleted, given a new address, or edited while live. CiteCue applies it so its own record follows the site.
+
+```
+hook (transition_post_status / before_delete_post / post_updated)
+   └─ mark the post: _citecue_report_pending = now, bump _citecue_report_gen
+        (a permanent delete builds its whole report now and stores it in the
+         non-autoloaded option citecue_deleted_report_<id>)
+   └─ schedule citecue_report_drain at "now" (pulling a later one forward) and spawn_cron()
+
+WP-Cron: citecue_report_drain
+   up to 20 due entries, oldest first, one request at a time, 30 s budget
+   POST {app}/api/delivery/v2/content-status   Bearer ck_live_…   X-Citecue-Channel: wordpress
+```
+
+- **Never in the editor's request.** Nothing waits on CiteCue; a slow or unreachable CiteCue cannot slow or break saving. Each report is built from the post as it is when the run happens, not when it was marked.
+- **Which posts.** A `post` or `page` carrying both `_citecue_external_id` and `_citecue_source`, on a site with an API key that accepts content pushes and whose `home_url()` is https (the plugin already refuses pushes on plain http, and CiteCue would answer 400). Nothing is marked otherwise. The plugin's own `/content` handling is suspended around its insert/update, and after a successful push it clears the post's pending mark and resets what was last reported.
+- **Body.** `external_id`, `source`, `site_url` (`home_url( '/' )`), `post_id`, `status` (`publish` for any publicly viewable status, `trash`, `deleted`, otherwise `draft`), `permalink` (publish only), `edited` (the content no longer hashes to `_citecue_content_hash`; the same test as `edited_locally()`, omitted for `deleted`), `seq` and `observed_at`.
+- **Order.** `seq` is a per-post counter (`_citecue_report_seq`), allocated atomically in SQL and incremented before use; the `/content` response returns the current value so each push resets CiteCue's baseline. A report CiteCue answers with `ignored` / `out_of_order` and a higher `recorded_seq` makes the plugin raise its counter and send the current state once more.
+- **Concurrency.** Every mark bumps a per-post generation. A run captures it and only clears or backs off the entry if it is unchanged, so a change made while a report is in flight is never lost.
+- **Outcomes.** 2xx clears the entry (and, unless `ignored`, records the `edited` value and permalink sent); 400 and 404 clear it; 401, 403, 408, 429, any 5xx, a timeout or a network error keep it and retry after 1, 5, 15, then 30 minutes (up to 30% jitter, `Retry-After` as a floor, 1 hour cap). After the fourth retry the report is dropped and counted in `citecue_report_given_up`, which Settings → CiteCue shows beside the connection status. A run stops on 401, 403, 408, 429, other 5xx and transport errors; `503 busy` defers only that post.
+- **Housekeeping.** Disconnecting clears pending marks and stored delete reports; deactivating clears the cron event; uninstalling removes the options and the `_citecue_report_*` / `_citecue_reported_*` meta.
 
 ## WooCommerce
 
@@ -207,6 +231,7 @@ With WooCommerce active:
 | `GET /api/delivery/v2/page?k&u&b` | `Bearer ck_live_…` + `X-Citecue-Channel: wordpress` | Optimized page for a crawler request (ETag/304; 404 = pass through; hit recorded server-side) |
 | `GET /api/delivery/v2/seo-head?k&u` | `Bearer ck_live_…` + `X-Citecue-Channel: wordpress` | Enriched head block for one URL, injected into live pages (204 = nothing to inject; 404 = not optimized; fetched on cron, never on a render) |
 | `GET /api/delivery/v2/llms.txt?k` | `Bearer ck_live_…` | llms.txt body (ETag/304) |
+| `POST /api/delivery/v2/content-status` | `Bearer ck_live_…` + `X-Citecue-Channel: wordpress` | Status report for one CiteCue post (see "Status reports"); sent from WP-Cron, never from a visitor's or editor's request |
 | `GET /api/delivery/v1/crawlers` | none (public) | Daily AI-crawler UA token refresh |
 
 ## Hooks
@@ -313,3 +338,5 @@ The second URL must be one CiteCue holds an optimized version of; anything else 
 `Citecue_Proxy` and `Citecue_Llms_Txt` each split into a `decide()` that returns what should happen and a `serve()` that emits headers and calls `exit`. All the branching lives in `decide()`, which is what the tests drive; `serve()` stays deliberately trivial because nothing can assert against a request that has already ended.
 
 `Citecue_Seo_Head` follows the same split for the same reason, in three pieces rather than two: `decide()` answers "what should this page get" from cache alone, `refresh()` is the only part that talks to the network (on cron, never on a render), and `merge()` is a pure function from (what the rest of `wp_head` printed, CiteCue's block) to the tags that may be added. `merge()` is the whole conflict-avoidance contract with every other SEO plugin on the site, and being pure is what lets it be tested against a real Yoast head dump without a request in sight.
+
+`Citecue_Status_Reporter` takes an injectable clock and cron spawner (`set_clock()`, `set_spawner()`), so its tests spend the 30 s run budget and walk the retry schedule without waiting and without a loopback request; the CiteCue endpoint is the mock's `content_status` queue.

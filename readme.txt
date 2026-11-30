@@ -4,7 +4,7 @@ Tags: ai, ai-crawlers, gptbot, ai-seo, woocommerce
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.3.0
+Stable tag: 1.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -69,6 +69,8 @@ Before a URL is cached, queued or sent, every query argument WordPress does not 
 **Serving llms.txt** — when `/llms.txt` is requested and the feature is on. The site's project key is sent to `/api/delivery/v2/llms.txt`. The response is cached.
 
 **Refreshing the AI-crawler list** — once a day, on WP-Cron, for a connected site only. An unauthenticated request to `/api/delivery/v1/crawlers` fetches the current list of AI crawler User-Agent tokens, so newly launched crawlers are recognised without a plugin update.
+
+**Reporting status changes** — in the background, on WP-Cron, after you publish, unpublish, trash, restore, permanently delete or re-address a post or page that CiteCue pushed, or edit the text of a live one, on a connected site that accepts content pushes and has an https address. The plugin posts to `/api/delivery/v2/content-status`: the post's CiteCue content id and source label, its WordPress post id, its status (published, draft, trash or deleted), its public address when it is published, whether its text was edited since CiteCue sent it, a per-post counter, a timestamp and this site's address. It never sends the post's text, title or author, or any visitor data. Reports are sent one at a time, at most 20 per run, and a failed report is retried a few times over about an hour and then dropped. Posts CiteCue did not push are never reported.
 
 **Verifying the installation** — when you connect, and whenever you click "Verify installation". The plugin requests your own site's `/llms.txt` over HTTP, identifying itself as an AI crawler, to confirm the plugin answers rather than a cache or CDN. This request goes to your site, not to CiteCue.
 
@@ -140,6 +142,9 @@ Yes. Store pages (cart, checkout, account, all WooCommerce endpoints) are never 
 
 == Upgrade Notice ==
 
+= 1.4.0 =
+Tells CiteCue when you publish, unpublish, trash, delete or edit a post it pushed, so CiteCue shows what is really on your site. Needs your site address to start with https. Nothing to reconfigure.
+
 = 1.3.0 =
 Tells CiteCue when Maximum status is Published, so posts you schedule in CiteCue's Calendar are published live rather than sent as drafts. Sites already set to Published need one reconnect. Settings → CiteCue will ask.
 
@@ -162,6 +167,13 @@ Adds enriched page metadata for live pages. Existing connections need one reconn
 The plugin folder is now citecue-ai-auto-fix. If you installed 1.0.0 by uploading the zip from GitHub, delete the old citecue folder after updating — your settings and connection are stored in the database and carry over untouched.
 
 == Changelog ==
+
+= 1.4.0 =
+* New: status reports. When you publish, unpublish, trash, restore or permanently delete a post or page that CiteCue pushed, change its address, or edit the text of a live one, the plugin tells CiteCue, so what CiteCue shows follows what is on your site. It is sent in the background on WP-Cron, never while you are saving, and a slow or unreachable CiteCue cannot hold up the editor.
+* Reports are sent one at a time, at most 20 per run, and a failed one is retried a few times over about an hour (honouring a Retry-After from CiteCue) before it is given up. Settings → CiteCue shows next to the connection status how many reports were given up, if any.
+* Only posts and pages CiteCue pushed are reported, only on a connected site that accepts content pushes, and only while the site address is https. CiteCue's own pushes are never reported back to it.
+* The content endpoint's reply now includes `seq`, the post's report counter, so CiteCue can tell a report built before a push from one built after it.
+* Disconnecting now forgets reports that were waiting, and uninstalling removes the plugin's bookkeeping from posts and options. The posts themselves are left alone.
 
 = 1.3.0 =
 * Connecting now tells CiteCue whether this site publishes pushed posts live. When Maximum status is Published, CiteCue's Calendar defaults its posts to published instead of draft. Draft and Pending keep them as drafts, as before. There is no new setting: the flag follows Maximum status, so it can never promise more than the site allows, and the cap still has the final say on every post.
