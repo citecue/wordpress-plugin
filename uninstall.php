@@ -19,6 +19,7 @@ delete_option( 'citecue_auth_failed' );
 delete_option( 'citecue_projects_cache' );
 delete_option( 'citecue_last_config_at' );
 delete_option( 'citecue_install_verified' );
+delete_option( 'citecue_report_given_up' );
 
 /*
  * One row per administrator who dismissed the reconnect notice, stored through
@@ -53,6 +54,24 @@ foreach ( $citecue_site_ids as $citecue_site_id ) {
 
 unset( $citecue_dismissal_key, $citecue_site_ids, $citecue_site_id );
 
+/*
+ * Status reports: one option per permanently deleted post still waiting to be
+ * reported, and the per-post marks and last-reported values on the posts CiteCue
+ * pushed. The posts themselves stay (see above); only the plugin's bookkeeping
+ * goes.
+ */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( 'citecue_deleted_report_' ) . '%' ) );
+$wpdb->query(
+	$wpdb->prepare(
+		"DELETE FROM {$wpdb->postmeta} WHERE meta_key LIKE %s OR meta_key LIKE %s",
+		$wpdb->esc_like( '_citecue_report_' ) . '%',
+		$wpdb->esc_like( '_citecue_reported_' ) . '%'
+	)
+);
+// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+wp_cache_flush();
+
 delete_transient( 'citecue_circuit' );
 delete_transient( 'citecue_ingest_rate' );
 delete_transient( 'citecue_connect_state' );
@@ -60,6 +79,7 @@ delete_transient( 'citecue_connect_state' );
 // within a day.
 
 wp_clear_scheduled_hook( 'citecue_daily_sync' );
+wp_clear_scheduled_hook( 'citecue_report_drain' );
 // Single events, one per URL awaiting a metadata refresh. wp_unschedule_hook()
 // rather than wp_clear_scheduled_hook(), which only clears events whose
 // arguments match the ones passed — each of these carries its own URL.

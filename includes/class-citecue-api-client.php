@@ -8,6 +8,7 @@
  *   GET /api/delivery/v2/page      — optimized page for an AI crawler (ETag/304)
  *   GET /api/delivery/v2/seo-head  — enriched head block for one URL (humans)
  *   GET /api/delivery/v2/llms.txt  — llms.txt body (ETag/304)
+ *   POST /api/delivery/v2/content-status — a status change of a CiteCue post
  * the public keyless registry feed:
  *   GET /api/delivery/v1/crawlers  — AI crawler UA token registry
  * and the code-gated pairing exchange:
@@ -193,6 +194,42 @@ class Citecue_Api_Client {
 		}
 
 		return $connection;
+	}
+
+	/**
+	 * POST /api/delivery/v2/content-status — reports one CiteCue post's status.
+	 *
+	 * Sent from WP-Cron, never from a visitor's or an editor's request. No
+	 * redirects (the key rides on it) and a 5 second timeout. The reply is
+	 * passed up as it came, because the reporter's retry rules depend on the
+	 * exact status and on Retry-After.
+	 *
+	 * @param array $body The report.
+	 * @return array|WP_Error {status:int, data:array|null, retry_after:string}
+	 */
+	public function post_content_status( array $body ) {
+		$response = wp_remote_post(
+			$this->settings->api_base() . '/api/delivery/v2/content-status',
+			array(
+				'timeout'     => 5,
+				'redirection' => 0,
+				'user-agent'  => 'CiteCue-WordPress/' . CITECUE_VERSION . ' (+' . home_url( '/' ) . ')',
+				'headers'     => array_merge( $this->auth_headers(), array( 'Content-Type' => 'application/json' ) ),
+				'body'        => wp_json_encode( $body ),
+			)
+		);
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$data = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+
+		return array(
+			'status'      => (int) wp_remote_retrieve_response_code( $response ),
+			'data'        => is_array( $data ) ? $data : null,
+			'retry_after' => (string) wp_remote_retrieve_header( $response, 'retry-after' ),
+		);
 	}
 
 	/**

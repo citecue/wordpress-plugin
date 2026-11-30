@@ -261,6 +261,9 @@ class Citecue_Connect {
 		delete_option( 'citecue_auth_failed' );
 		delete_option( self::VERIFY_OPTION );
 		$this->plugin->cache->flush();
+		// A reconnect may pair a different project, so reports meant for this
+		// one must not follow it there.
+		$this->plugin->reporter->clear_pending();
 	}
 
 	/**

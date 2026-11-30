@@ -67,6 +67,13 @@ final class Citecue_Plugin {
 	public $connect;
 
 	/**
+	 * Status reporter: tells CiteCue when a CiteCue post changes in WordPress.
+	 *
+	 * @var Citecue_Status_Reporter
+	 */
+	public $reporter;
+
+	/**
 	 * Returns (and boots) the singleton.
 	 *
 	 * @return Citecue_Plugin
@@ -88,6 +95,8 @@ final class Citecue_Plugin {
 		$this->activity = new Citecue_Activity_Log();
 		$this->api      = new Citecue_Api_Client( $this->settings );
 		$this->connect  = new Citecue_Connect( $this );
+		$this->reporter = new Citecue_Status_Reporter( $this );
+		$this->reporter->register();
 
 		( new Citecue_Llms_Txt( $this ) )->register();
 		( new Citecue_Proxy( $this ) )->register();
@@ -221,6 +230,9 @@ final class Citecue_Plugin {
 	 */
 	public static function deactivate() {
 		wp_clear_scheduled_hook( self::CRON_HOOK );
+		// Pending status reports stay marked on their posts; they are sent once
+		// the plugin is active again.
+		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
 		// Queued metadata refreshes, one per URL. wp_unschedule_hook(), not
 		// wp_clear_scheduled_hook(): the latter only clears events whose
 		// arguments match the ones passed, and every one of these carries its
