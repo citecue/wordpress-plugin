@@ -30,6 +30,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Citecue_Api_Client {
 
 	/**
+	 * Request timeout of a status report, in seconds. The reporter budgets its
+	 * run around it.
+	 */
+	const STATUS_TIMEOUT = 5;
+
+	/**
 	 * Settings.
 	 *
 	 * @var Citecue_Settings
@@ -211,7 +217,7 @@ class Citecue_Api_Client {
 		$response = wp_remote_post(
 			$this->settings->api_base() . '/api/delivery/v2/content-status',
 			array(
-				'timeout'     => 5,
+				'timeout'     => self::STATUS_TIMEOUT,
 				'redirection' => 0,
 				'user-agent'  => 'CiteCue-WordPress/' . CITECUE_VERSION . ' (+' . home_url( '/' ) . ')',
 				'headers'     => array_merge( $this->auth_headers(), array( 'Content-Type' => 'application/json' ) ),

@@ -468,17 +468,24 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 	 *
 	 * @param string $key   Meta key.
 	 * @param int    $times How many UPDATEs to beat (0 for all of them).
+	 * @param int    $only_post Only beat UPDATEs of this post's row (0 for any).
 	 * @return void
 	 */
-	private function race_the_update( $key, $times = 0 ) {
+	private function race_the_update( $key, $times = 0, $only_post = 0 ) {
 		global $wpdb;
 		$beaten = 0;
 		$busy   = false;
 		add_filter(
 			'query',
-			function ( $sql ) use ( $key, $times, &$beaten, &$busy ) {
+			function ( $sql ) use ( $key, $times, $only_post, &$beaten, &$busy ) {
 				global $wpdb;
-				if ( $busy || 0 !== strpos( $sql, "UPDATE {$wpdb->postmeta} SET meta_value" ) || false === strpos( $sql, "'" . $key . "'" ) ) {
+				if ( $busy || 0 !== strpos( $sql, "UPDATE {$wpdb->postmeta} SET meta_value" ) || ! preg_match( '/WHERE meta_id = (\d+) /', $sql, $m ) ) {
+					return $sql;
+				}
+				$busy = true;
+				$hit  = $wpdb->get_row( $wpdb->prepare( "SELECT meta_key, post_id FROM {$wpdb->postmeta} WHERE meta_id = %d", (int) $m[1] ), ARRAY_A );
+				$busy = false;
+				if ( ! $hit || $hit['meta_key'] !== $key || ( $only_post && (int) $hit['post_id'] !== $only_post ) ) {
 					return $sql;
 				}
 				if ( $times > 0 && $beaten >= $times ) {
@@ -486,7 +493,7 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 				}
 				++$beaten;
 				$busy = true;
-				$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = meta_value + 10 WHERE meta_key = %s", $key ) );
+				$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = meta_value + 10 WHERE meta_id = %d", (int) $m[1] ) );
 				$busy = false;
 				return $sql;
 			}
@@ -540,6 +547,303 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 
 		wp_cache_delete( $id, 'post_meta' );
 		$this->assertNotSame( $before, (int) get_post_meta( $id, Citecue_Status_Reporter::META_GENERATION, true ) );
+	}
+
+	// ---------------------------------------------------------------------
+	// Review round: replies, outages, stuck entries, fences.
+	// ---------------------------------------------------------------------
+
+	/**
+	 * @return array<string,array{0:int,1:string}>
+	 */
+	public function provide_unusable_success_bodies() {
+		return array(
+			'html from a WAF'   => array( 200, '<html><body>Just a moment...</body></html>' ),
+			'empty body'        => array( 204, '' ),
+			'ok is false'       => array( 200, '{"ok":false,"result":"mirrored"}' ),
+			'no result'         => array( 200, '{"ok":true}' ),
+			'an unknown result' => array( 200, '{"ok":true,"result":"banana"}' ),
+		);
+	}
+
+	/**
+	 * A 2xx that is not CiteCue's reply is a failure to retry, not "applied".
+	 *
+	 * @dataProvider provide_unusable_success_bodies
+	 *
+	 * @param int    $status HTTP status.
+	 * @param string $body   Body.
+	 * @return void
+	 */
+	public function test_a_success_that_is_not_a_citecue_reply_is_retried( $status, $body ) {
+		$id = $this->make_post( array( 'post_status' => 'publish' ) );
+		$this->reporter->mark( $id );
+		$this->http->queue( 'content_status', $status, $body );
+
+		$this->reporter->drain();
+
+		$this->assertTrue( $this->is_pending( $id ), 'The mark is kept.' );
+		$this->assertSame( 1, (int) get_post_meta( $id, Citecue_Status_Reporter::META_ATTEMPTS, true ) );
+		$this->assertSame( '', (string) get_post_meta( $id, Citecue_Status_Reporter::META_REPORTED_PERMALINK, true ), 'Nothing is recorded as reported.' );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_an_outage_reply_holds_back_the_whole_site_not_just_its_post() {
+		$first  = $this->make_post( array(), '1' );
+		$second = $this->make_post( array(), '2' );
+		$this->mark_and_tick( $first );
+		$this->mark_and_tick( $second );
+		$this->http->queue( 'content_status', 503, '{"error":"disabled"}', array( 'Retry-After' => '600' ) );
+
+		$until = $this->now + 600;
+
+		$this->reporter->drain();
+		$this->assertSame( 1, $this->http->count( 'content_status' ) );
+		$this->assertSame( $until, wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+
+		$this->now += 100;
+		$this->reporter->drain();
+
+		$this->assertSame( 1, $this->http->count( 'content_status' ), 'The second post is not tried into the same outage.' );
+		$this->assertSame( $until, wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_mark_on_a_post_that_is_gone_is_purged_and_schedules_nothing() {
+		update_post_meta( 999999, Citecue_Status_Reporter::META_PENDING, self::T0 );
+		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
+
+		$this->reporter->drain();
+
+		$this->assertSame( 0, $this->http->count( 'content_status' ) );
+		$this->assertSame( '', (string) get_post_meta( 999999, Citecue_Status_Reporter::META_PENDING, true ) );
+		$this->assertFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_mark_on_a_post_that_is_no_longer_tracked_is_purged() {
+		$id = $this->make_post();
+		$this->reporter->mark( $id );
+		delete_post_meta( $id, '_citecue_source' );
+		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
+
+		$this->reporter->drain();
+
+		$this->assertFalse( $this->is_pending( $id ) );
+		$this->assertFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_delete_option_that_is_not_a_report_is_purged_and_schedules_nothing() {
+		add_option( 'citecue_deleted_report_77', 'garbage', '', 'no' );
+		add_option( 'citecue_deleted_report_78', array( 'pending' => self::T0 ), '', 'no' );
+		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
+
+		$this->reporter->drain();
+
+		$this->assertFalse( get_option( 'citecue_deleted_report_77' ) );
+		$this->assertFalse( get_option( 'citecue_deleted_report_78' ) );
+		$this->assertFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * A stored report missing its bookkeeping keys is still sent, without notices.
+	 *
+	 * @return void
+	 */
+	public function test_a_delete_option_without_bookkeeping_keys_is_still_sent() {
+		$id = $this->make_post();
+		wp_delete_post( $id, true );
+		$name   = 'citecue_deleted_report_' . $id;
+		$stored = get_option( $name );
+		update_option( $name, array( 'report' => $stored['report'] ), false );
+		$this->reply_ok();
+
+		$this->reporter->drain();
+
+		$this->assertSame( 1, $this->http->count( 'content_status' ) );
+		$this->assertFalse( get_option( $name ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_catching_up_never_lowers_a_counter_that_moved_on() {
+		$id = $this->make_post();
+		$this->reporter->build( $id );
+		$this->race_the_update( Citecue_Status_Reporter::META_SEQ, 1 );
+
+		$catch_up = new ReflectionMethod( $this->reporter, 'catch_up' );
+		$catch_up->setAccessible( true );
+		$catch_up->invoke(
+			$this->reporter,
+			array(
+				'kind' => 'post',
+				'id'   => $id,
+				'gen'  => 0,
+			),
+			5
+		);
+
+		$this->assertSame( 11, $this->reporter->current_seq( $id ), 'Beaten to 11, re-read, 11 is already past 5.' );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_report_for_an_entry_that_changed_meanwhile_does_not_record_what_it_sent() {
+		$id = $this->make_post( array( 'post_status' => 'publish' ) );
+		$this->reporter->mark( $id );
+		$this->during_the_request(
+			function () use ( $id ) {
+				$this->reporter->mark( $id );
+			}
+		);
+		$this->reply_ok();
+
+		$this->reporter->drain();
+
+		$this->assertSame( '', (string) get_post_meta( $id, Citecue_Status_Reporter::META_REPORTED_PERMALINK, true ) );
+		$this->assertSame( '', (string) get_post_meta( $id, Citecue_Status_Reporter::META_REPORTED_EDITED, true ) );
+	}
+
+	/**
+	 * A change landing between the generation check and the delete is re-marked.
+	 *
+	 * @return void
+	 */
+	public function test_a_change_between_the_check_and_the_clear_is_not_lost() {
+		$id = $this->make_post();
+		$this->reporter->mark( $id );
+		$fired = false;
+		add_action(
+			'delete_post_meta',
+			function ( $meta_ids, $post_id, $key ) use ( $id, &$fired ) {
+				if ( ! $fired && (int) $post_id === $id && Citecue_Status_Reporter::META_PENDING === $key ) {
+					$fired = true;
+					// A concurrent request's mark, landing just before our delete.
+					update_post_meta( $id, Citecue_Status_Reporter::META_GENERATION, 9 );
+				}
+			},
+			10,
+			3
+		);
+		$this->reply_ok();
+
+		$this->reporter->drain();
+
+		$this->assertTrue( $fired );
+		$this->assertTrue( $this->is_pending( $id ), 'The newer change is re-marked.' );
+		$this->assertNotFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_run_leaves_room_for_the_last_request_inside_the_budget() {
+		$ids = array();
+		for ( $i = 1; $i <= 4; $i++ ) {
+			$ids[ $i ] = $this->make_post( array(), (string) $i );
+			$this->mark_and_tick( $ids[ $i ] );
+		}
+		$this->each_request_takes( 13 );
+		$this->reply_ok();
+
+		$this->reporter->drain();
+
+		$this->assertSame( 2, $this->http->count( 'content_status' ), '26 s in, a 5 s request could end past 30 s: not started.' );
+	}
+
+	/**
+	 * One entry that can't get a sequence is backed off and the run goes on.
+	 *
+	 * @return void
+	 */
+	public function test_an_entry_without_a_sequence_is_backed_off_and_the_run_goes_on() {
+		$stuck = $this->make_post( array(), 'stuck' );
+		$fine  = $this->make_post( array(), 'fine' );
+		$this->mark_and_tick( $stuck );
+		$this->mark_and_tick( $fine );
+		$this->race_the_update( Citecue_Status_Reporter::META_SEQ, 0, $stuck );
+		$this->reply_ok();
+
+		$this->reporter->drain();
+
+		$this->assertSame( 1, $this->http->count( 'content_status' ) );
+		$this->assertSame( 'optp_fine', $this->sent()['external_id'] );
+		$this->assertTrue( $this->is_pending( $stuck ) );
+		$this->assertFalse( $this->is_pending( $fine ) );
+		$this->assertSame( 1, (int) get_post_meta( $stuck, Citecue_Status_Reporter::META_ATTEMPTS, true ) );
+		$this->assertGreaterThan( $this->now, (int) get_post_meta( $stuck, Citecue_Status_Reporter::META_NOT_BEFORE, true ) );
+	}
+
+	/**
+	 * A permanent delete has no second chance, so it is stored even when no
+	 * sequence could be allocated, above the post's counter.
+	 *
+	 * @return void
+	 */
+	public function test_a_delete_is_stored_even_when_no_sequence_can_be_allocated() {
+		$id = $this->make_post();
+		$this->reporter->build( $id );
+		$this->reporter->build( $id );
+		$this->race_the_update( Citecue_Status_Reporter::META_SEQ, 0, $id );
+
+		wp_delete_post( $id, true );
+
+		$stored = get_option( 'citecue_deleted_report_' . $id );
+		$this->assertIsArray( $stored );
+		$this->assertSame( 'deleted', $stored['report']['status'] );
+		$this->assertGreaterThan( 2, $stored['report']['seq'] );
+	}
+
+	/**
+	 * A duplicate meta row can't make the swap match twice.
+	 *
+	 * @return void
+	 */
+	public function test_a_duplicate_counter_row_does_not_break_the_allocation() {
+		$id = $this->make_post();
+		$this->assertSame( 1, $this->reporter->build( $id )['seq'] );
+		add_post_meta( $id, Citecue_Status_Reporter::META_SEQ, 1 );
+
+		$this->assertSame( 2, $this->reporter->build( $id )['seq'] );
+		$this->assertSame( 3, $this->reporter->build( $id )['seq'] );
+	}
+
+	/**
+	 * The given-up record fades after thirty days.
+	 *
+	 * @return void
+	 */
+	public function test_the_given_up_record_expires_after_thirty_days() {
+		update_option(
+			Citecue_Status_Reporter::GIVEN_UP_OPTION,
+			array(
+				'count' => 2,
+				'last'  => time() - 31 * DAY_IN_SECONDS,
+			),
+			false
+		);
+		$this->assertSame( 0, Citecue_Status_Reporter::given_up()['count'] );
+
+		update_option(
+			Citecue_Status_Reporter::GIVEN_UP_OPTION,
+			array(
+				'count' => 2,
+				'last'  => time() - 5 * DAY_IN_SECONDS,
+			),
+			false
+		);
+		$this->assertSame( 2, Citecue_Status_Reporter::given_up()['count'] );
 	}
 
 	// ---------------------------------------------------------------------
@@ -1414,6 +1718,8 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 			false
 		);
 
+		update_option( Citecue_Status_Reporter::SITE_NOT_BEFORE, self::T0, false );
+
 		if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 			define( 'WP_UNINSTALL_PLUGIN', 'citecue-ai-auto-fix/citecue.php' );
 		}
@@ -1421,6 +1727,7 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 
 		$this->assertFalse( get_option( 'citecue_deleted_report_' . $deleted ) );
 		$this->assertFalse( get_option( Citecue_Status_Reporter::GIVEN_UP_OPTION ) );
+		$this->assertFalse( get_option( Citecue_Status_Reporter::SITE_NOT_BEFORE ) );
 		wp_cache_flush();
 		$this->assertSame( '', (string) get_post_meta( $kept, Citecue_Status_Reporter::META_SEQ, true ) );
 		$this->assertSame( '', (string) get_post_meta( $kept, Citecue_Status_Reporter::META_REPORTED_PERMALINK, true ) );

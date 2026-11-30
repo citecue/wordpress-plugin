@@ -20,6 +20,7 @@ delete_option( 'citecue_projects_cache' );
 delete_option( 'citecue_last_config_at' );
 delete_option( 'citecue_install_verified' );
 delete_option( 'citecue_report_given_up' );
+delete_option( 'citecue_report_not_before' );
 
 /*
  * One row per administrator who dismissed the reconnect notice, stored through

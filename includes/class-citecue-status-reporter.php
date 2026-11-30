@@ -44,6 +44,8 @@ class Citecue_Status_Reporter {
 
 	const DELETED_OPTION_PREFIX = 'citecue_deleted_report_';
 	const GIVEN_UP_OPTION       = 'citecue_report_given_up';
+	const SITE_NOT_BEFORE       = 'citecue_report_not_before';
+	const GIVEN_UP_TTL          = 30 * DAY_IN_SECONDS;
 
 	const MAX_PER_RUN    = 20;
 	const RUN_BUDGET     = 30;
@@ -51,6 +53,13 @@ class Citecue_Status_Reporter {
 	const RETRY_CAP      = HOUR_IN_SECONDS;
 	const OPTION_WINDOW  = 100;
 	const CAS_TRIES      = 5;
+
+	/**
+	 * The results CiteCue's content-status endpoint answers with.
+	 *
+	 * @var string[]
+	 */
+	const KNOWN_RESULTS = array( 'none', 'mirrored', 'unpublished', 'published', 'ignored' );
 
 	/**
 	 * Seconds to wait after the first, second, third and fourth failure. A fifth
@@ -325,7 +334,7 @@ class Citecue_Status_Reporter {
 			return;
 		}
 
-		$report = $this->build( $post, 'deleted' );
+		$report = $this->build( $post, 'deleted', true );
 		if ( ! is_array( $report ) ) {
 			return;
 		}
@@ -350,8 +359,8 @@ class Citecue_Status_Reporter {
 	 *
 	 * Keeps an existing mark's time so the post holds its place in the queue,
 	 * bumps the generation, and clears the attempt count, the not-before time
-	 * and the catch-up flag, so a new change goes out at the next run even if
-	 * an older one was backing off.
+	 * the catch-up flag and any site-wide hold, so a new change goes out at the
+	 * next run even if an older one was backing off.
 	 *
 	 * @param int $post_id Post ID.
 	 * @return void
@@ -366,6 +375,8 @@ class Citecue_Status_Reporter {
 		delete_post_meta( $post_id, self::META_ATTEMPTS );
 		delete_post_meta( $post_id, self::META_NOT_BEFORE );
 		delete_post_meta( $post_id, self::META_CAUGHT_UP );
+		// A fresh change is worth one try even during an outage hold.
+		delete_option( self::SITE_NOT_BEFORE );
 
 		$this->schedule_drain_now();
 	}
@@ -399,17 +410,54 @@ class Citecue_Status_Reporter {
 	 * Adds one to a numeric post meta and returns the new value, or 0 when it
 	 * could not be done.
 	 *
-	 * A compare-and-swap loop in plain SQL: read the value, then UPDATE it only
-	 * where it still holds what was read, and accept the result only when exactly
-	 * one row changed. Two concurrent requests can never both win the same
-	 * number, and nothing depends on MySQL-only functions or on one connection
-	 * serving both statements (SQLite, read/write-splitting drop-ins).
-	 *
 	 * @param int    $post_id Post ID.
 	 * @param string $key     Meta key.
 	 * @return int The new value (always at least 1), or 0 after repeated races.
 	 */
 	private function increment_meta( $post_id, $key ) {
+		return $this->cas_meta(
+			$post_id,
+			$key,
+			static function ( $current ) {
+				return $current + 1;
+			}
+		);
+	}
+
+	/**
+	 * Raises a numeric post meta to at least a value, never lowering it.
+	 *
+	 * @param int    $post_id Post ID.
+	 * @param string $key     Meta key.
+	 * @param int    $value   Minimum value.
+	 * @return int The value now stored, or 0 after repeated races.
+	 */
+	private function raise_meta( $post_id, $key, $value ) {
+		return $this->cas_meta(
+			$post_id,
+			$key,
+			static function ( $current ) use ( $value ) {
+				return $current < $value ? $value : null;
+			}
+		);
+	}
+
+	/**
+	 * A compare-and-swap on a numeric post meta, in plain SQL: read the value,
+	 * then UPDATE that one row (by meta_id, so a duplicate row can't make two
+	 * matches) only where it still holds what was read, and accept the
+	 * result only when exactly one row changed. Two concurrent requests can
+	 * never both win the same number, and nothing depends on MySQL-only
+	 * functions or on one connection serving both statements (SQLite,
+	 * read/write-splitting drop-ins).
+	 *
+	 * @param int      $post_id Post ID.
+	 * @param string   $key     Meta key.
+	 * @param callable $compute Takes the current value, returns the new one, or
+	 *                          null to leave it as it is.
+	 * @return int The value now stored, or 0 after repeated races.
+	 */
+	private function cas_meta( $post_id, $key, $compute ) {
 		global $wpdb;
 
 		// Creates the row when missing; a no-op when it exists.
@@ -417,18 +465,23 @@ class Citecue_Status_Reporter {
 
 		for ( $try = 0; $try < self::CAS_TRIES; $try++ ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- must bypass the meta cache to see a concurrent write.
-			$current = $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id ASC LIMIT 1", $post_id, $key ) );
-			if ( null === $current ) {
+			$row = $wpdb->get_row( $wpdb->prepare( "SELECT meta_id, meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id ASC LIMIT 1", $post_id, $key ), ARRAY_A );
+			if ( ! is_array( $row ) ) {
 				add_post_meta( $post_id, $key, 0, true );
 				continue;
 			}
-			$next = (int) $current + 1;
+			$current = (string) $row['meta_value'];
+			$next    = call_user_func( $compute, (int) $current );
+			if ( null === $next ) {
+				wp_cache_delete( $post_id, 'post_meta' );
+				return (int) $current;
+			}
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- an atomic compare-and-swap has no WordPress API.
-			$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = %s AND meta_value = %s", (string) $next, $post_id, $key, (string) $current ) );
+			$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE meta_id = %d AND meta_value = %s", (string) $next, (int) $row['meta_id'], $current ) );
 			if ( 1 === (int) $wpdb->rows_affected ) {
 				wp_cache_delete( $post_id, 'post_meta' );
-				return $next;
+				return (int) $next;
 			}
 		}
 
@@ -482,11 +535,13 @@ class Citecue_Status_Reporter {
 	 *
 	 * @param WP_Post|int $post            Post.
 	 * @param string|null $status_override Force a status ('deleted' for a delete report).
+	 * @param bool        $allow_fallback  When no sequence can be allocated, use the counter plus one
+	 *                                     instead of failing (a delete report has no second chance).
 	 * @return array|null|false The request body; null when the post can't be
 	 *                          reported; false when no sequence number could be
 	 *                          allocated (try again later).
 	 */
-	public function build( $post, $status_override = null ) {
+	public function build( $post, $status_override = null, $allow_fallback = false ) {
 		$post = get_post( $post );
 		if ( ! $post ) {
 			return null;
@@ -515,7 +570,10 @@ class Citecue_Status_Reporter {
 		}
 		$seq = $this->increment_meta( $post->ID, self::META_SEQ );
 		if ( 0 === $seq ) {
-			return false;
+			if ( ! $allow_fallback ) {
+				return false;
+			}
+			$seq = $this->current_seq( $post->ID ) + 1;
 		}
 		$report['seq']         = $seq;
 		$report['observed_at'] = $this->now();
@@ -570,20 +628,30 @@ class Citecue_Status_Reporter {
 		}
 
 		delete_option( self::GIVEN_UP_OPTION );
+		delete_option( self::SITE_NOT_BEFORE );
 		wp_clear_scheduled_hook( self::DRAIN_HOOK );
 	}
 
 	/**
-	 * The given-up record.
+	 * The given-up record, empty once its last entry is 30 days old.
 	 *
 	 * @return array{count:int,last:int}
 	 */
 	public static function given_up() {
 		$record = get_option( self::GIVEN_UP_OPTION, array() );
 		$record = is_array( $record ) ? $record : array();
+		$last   = isset( $record['last'] ) ? (int) $record['last'] : 0;
+
+		// One old failure must not stay on the settings screen for good.
+		if ( $last > 0 && time() - $last > self::GIVEN_UP_TTL ) {
+			return array(
+				'count' => 0,
+				'last'  => 0,
+			);
+		}
 		return array(
 			'count' => isset( $record['count'] ) ? (int) $record['count'] : 0,
-			'last'  => isset( $record['last'] ) ? (int) $record['last'] : 0,
+			'last'  => $last,
 		);
 	}
 
@@ -593,7 +661,7 @@ class Citecue_Status_Reporter {
 	 * @return void
 	 */
 	private function record_given_up() {
-		$record = self::given_up();
+		$record = self::given_up(); // Already empty when the old record has expired.
 		update_option(
 			self::GIVEN_UP_OPTION,
 			array(
@@ -622,7 +690,8 @@ class Citecue_Status_Reporter {
 		$started = $this->now();
 
 		foreach ( $this->due_entries( $started, self::MAX_PER_RUN ) as $entry ) {
-			if ( $this->now() - $started >= self::RUN_BUDGET ) {
+			// Leave room for one more request to end inside the budget.
+			if ( $this->now() - $started >= self::RUN_BUDGET - Citecue_Api_Client::STATUS_TIMEOUT ) {
 				break;
 			}
 			if ( $this->send_entry( $entry ) ) {
@@ -643,6 +712,16 @@ class Citecue_Status_Reporter {
 	 */
 	private function due_entries( $now, $limit ) {
 		$entries = array();
+
+		// A site-wide hold from an outage reply: nothing is due until it passes.
+		$hold = (int) get_option( self::SITE_NOT_BEFORE, 0 );
+		if ( $hold > $now ) {
+			$this->purge_unprocessable();
+			return array();
+		}
+		if ( $hold > 0 ) {
+			delete_option( self::SITE_NOT_BEFORE );
+		}
 
 		$query = new WP_Query(
 			array(
@@ -682,7 +761,11 @@ class Citecue_Status_Reporter {
 			)
 		);
 		foreach ( $query->posts as $post_id ) {
-			$post_id   = (int) $post_id;
+			$post_id = (int) $post_id;
+			if ( ! $this->is_tracked_post( $post_id ) ) {
+				$this->clear_post_entry( $post_id );
+				continue;
+			}
 			$entries[] = array(
 				'kind'      => 'post',
 				'id'        => $post_id,
@@ -695,15 +778,19 @@ class Citecue_Status_Reporter {
 
 		foreach ( $this->delete_option_rows( self::OPTION_WINDOW ) as $row ) {
 			$stored = $row['value'];
-			if ( ! is_array( $stored ) || empty( $stored['report'] ) || (int) $stored['not_before'] > $now ) {
+			if ( ! is_array( $stored ) || empty( $stored['report'] ) || ! is_array( $stored['report'] ) ) {
+				delete_option( $row['name'] );
+				continue;
+			}
+			if ( isset( $stored['not_before'] ) && (int) $stored['not_before'] > $now ) {
 				continue;
 			}
 			$entries[] = array(
 				'kind'      => 'delete',
 				'id'        => $row['id'],
 				'name'      => $row['name'],
-				'pending'   => (int) $stored['pending'],
-				'attempts'  => (int) $stored['attempts'],
+				'pending'   => isset( $stored['pending'] ) ? (int) $stored['pending'] : 0,
+				'attempts'  => isset( $stored['attempts'] ) ? (int) $stored['attempts'] : 0,
 				'caught_up' => ! empty( $stored['caught_up'] ),
 				'report'    => $stored['report'],
 			);
@@ -765,8 +852,10 @@ class Citecue_Status_Reporter {
 			}
 			$body = $this->build( $entry['id'] );
 			if ( false === $body ) {
-				// No sequence number to send: leave the mark for the next run.
-				return true;
+				// No sequence number to send: back this entry off so it is not
+				// first in line forever, and let the run go on.
+				$this->back_off( $entry, 0 );
+				return false;
 			}
 			if ( null === $body ) {
 				$this->clear_post_entry( $entry['id'] );
@@ -788,7 +877,7 @@ class Citecue_Status_Reporter {
 	 */
 	private function handle_response( array $entry, array $body, $response ) {
 		if ( is_wp_error( $response ) ) {
-			$this->back_off( $entry, 0 );
+			$this->hold_site( $this->back_off( $entry, 0 ) );
 			return true;
 		}
 
@@ -796,7 +885,13 @@ class Citecue_Status_Reporter {
 		$data   = isset( $response['data'] ) && is_array( $response['data'] ) ? $response['data'] : array();
 
 		if ( $status >= 200 && $status < 300 ) {
-			$result = isset( $data['result'] ) ? (string) $data['result'] : '';
+			// Only CiteCue's own reply counts as applied: a 200 from a WAF or a
+			// cache in front of it carries some page, not `{ok: true, result}`.
+			$result = isset( $data['result'] ) && is_string( $data['result'] ) ? $data['result'] : '';
+			if ( true !== ( isset( $data['ok'] ) ? $data['ok'] : null ) || ! in_array( $result, self::KNOWN_RESULTS, true ) ) {
+				$this->hold_site( $this->back_off( $entry, 0 ) );
+				return true;
+			}
 
 			if ( 'ignored' === $result ) {
 				$reason = isset( $data['reason'] ) ? (string) $data['reason'] : '';
@@ -822,13 +917,31 @@ class Citecue_Status_Reporter {
 			return false;
 		}
 
-		$busy = 503 === $status && isset( $data['error'] ) && 'busy' === $data['error'];
-		$this->back_off( $entry, $this->parse_retry_after( isset( $response['retry_after'] ) ? (string) $response['retry_after'] : '' ) );
+		$busy       = 503 === $status && isset( $data['error'] ) && 'busy' === $data['error'];
+		$not_before = $this->back_off( $entry, $this->parse_retry_after( isset( $response['retry_after'] ) ? (string) $response['retry_after'] : '' ) );
 
 		if ( $busy ) {
 			return false;
 		}
-		return in_array( $status, array( 401, 403, 408, 429 ), true ) || $status >= 500;
+		if ( in_array( $status, array( 401, 403, 408, 429 ), true ) || $status >= 500 ) {
+			$this->hold_site( $not_before );
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Remembers that CiteCue is not taking reports until a time, so the next run
+	 * does not walk into the same outage one entry at a time.
+	 *
+	 * @param int $not_before Unix time, or 0 to fall back to the first retry delay.
+	 * @return void
+	 */
+	private function hold_site( $not_before ) {
+		$not_before = $not_before > 0 ? $not_before : $this->now() + self::RETRY_DELAYS[0];
+		if ( $not_before > (int) get_option( self::SITE_NOT_BEFORE, 0 ) ) {
+			update_option( self::SITE_NOT_BEFORE, $not_before, false );
+		}
 	}
 
 	/**
@@ -863,8 +976,9 @@ class Citecue_Status_Reporter {
 			return;
 		}
 
-		if ( $this->current_seq( $entry['id'] ) < $recorded_seq ) {
-			update_post_meta( $entry['id'], self::META_SEQ, $recorded_seq );
+		// Never lowers: a concurrent request may have moved the counter past it.
+		if ( 0 === $this->raise_meta( $entry['id'], self::META_SEQ, $recorded_seq ) ) {
+			return;
 		}
 		if ( $this->entry_is_current( $entry ) ) {
 			update_post_meta( $entry['id'], self::META_CAUGHT_UP, 1 );
@@ -880,7 +994,7 @@ class Citecue_Status_Reporter {
 	 * @return void
 	 */
 	private function remember_reported( array $entry, array $body ) {
-		if ( 'post' !== $entry['kind'] || 'deleted' === $body['status'] ) {
+		if ( 'post' !== $entry['kind'] || 'deleted' === $body['status'] || ! $this->entry_is_current( $entry ) ) {
 			return;
 		}
 		update_post_meta( $entry['id'], self::META_REPORTED_EDITED, ! empty( $body['edited'] ) ? '1' : '0' );
@@ -919,6 +1033,12 @@ class Citecue_Status_Reporter {
 			delete_option( $entry['name'] );
 		} else {
 			$this->clear_post_entry( $entry['id'] );
+			// A change can land between the check and the delete above: look
+			// again, and mark it once more if the generation moved.
+			if ( ! $this->entry_is_current( $entry ) ) {
+				$this->mark( $entry['id'] );
+				return false;
+			}
 		}
 		return true;
 	}
@@ -942,11 +1062,11 @@ class Citecue_Status_Reporter {
 	 *
 	 * @param array $entry       Entry.
 	 * @param int   $retry_after Seconds the server asked for, or 0.
-	 * @return void
+	 * @return int The not-before time set, or 0 when none was.
 	 */
 	private function back_off( array $entry, $retry_after ) {
 		if ( ! $this->entry_is_current( $entry ) ) {
-			return;
+			return 0;
 		}
 
 		$attempts = (int) $entry['attempts'] + 1;
@@ -954,7 +1074,7 @@ class Citecue_Status_Reporter {
 			if ( $this->finish_entry( $entry ) ) {
 				$this->record_given_up();
 			}
-			return;
+			return 0;
 		}
 
 		$delay      = self::RETRY_DELAYS[ $attempts - 1 ];
@@ -968,11 +1088,12 @@ class Citecue_Status_Reporter {
 				$stored['not_before'] = $not_before;
 				update_option( $entry['name'], $stored, false );
 			}
-			return;
+			return $not_before;
 		}
 
 		update_post_meta( $entry['id'], self::META_ATTEMPTS, $attempts );
 		update_post_meta( $entry['id'], self::META_NOT_BEFORE, $not_before );
+		return $not_before;
 	}
 
 	/**
@@ -986,7 +1107,7 @@ class Citecue_Status_Reporter {
 		if ( '' === $header ) {
 			return 0;
 		}
-		if ( ctype_digit( $header ) ) {
+		if ( preg_match( '/^\d+$/', $header ) ) {
 			return (int) $header;
 		}
 		$at = strtotime( $header );
@@ -994,34 +1115,67 @@ class Citecue_Status_Reporter {
 	}
 
 	/**
-	 * Schedules the next run for the earliest not-before time among what is
-	 * left, and no sooner than a minute from now.
+	 * Removes what due_entries() can never process: marks on posts that are gone
+	 * or no longer tracked, and delete options that hold no report. Without
+	 * this a stuck entry would reschedule the drain every minute for ever.
+	 *
+	 * @return array{remaining:int,earliest:int|null} What is left that can be processed.
+	 */
+	private function purge_unprocessable() {
+		global $wpdb;
+
+		$remaining = 0;
+		$earliest  = null;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one scan over the front of the queue.
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT p.post_id AS post_id, nb.meta_value AS nb FROM {$wpdb->postmeta} p LEFT JOIN {$wpdb->postmeta} nb ON nb.post_id = p.post_id AND nb.meta_key = %s WHERE p.meta_key = %s ORDER BY CAST( COALESCE( nb.meta_value, '0' ) AS UNSIGNED ) ASC LIMIT %d", self::META_NOT_BEFORE, self::META_PENDING, self::OPTION_WINDOW ), ARRAY_A );
+		$stati = get_post_stati();
+		foreach ( (array) $rows as $row ) {
+			$post_id = (int) $row['post_id'];
+			if ( ! $this->is_tracked_post( $post_id ) ) {
+				$this->clear_post_entry( $post_id );
+				continue;
+			}
+			if ( ! in_array( get_post_status( $post_id ), $stati, true ) ) {
+				continue; // The queue query can't see it either.
+			}
+			++$remaining;
+			$not_before = (int) $row['nb'];
+			$earliest   = null === $earliest ? $not_before : min( $earliest, $not_before );
+		}
+
+		foreach ( $this->delete_option_rows( self::OPTION_WINDOW ) as $option ) {
+			if ( ! is_array( $option['value'] ) || empty( $option['value']['report'] ) || ! is_array( $option['value']['report'] ) ) {
+				delete_option( $option['name'] );
+				continue;
+			}
+			++$remaining;
+			$not_before = isset( $option['value']['not_before'] ) ? (int) $option['value']['not_before'] : 0;
+			$earliest   = null === $earliest ? $not_before : min( $earliest, $not_before );
+		}
+
+		return array(
+			'remaining' => $remaining,
+			'earliest'  => $earliest,
+		);
+	}
+
+	/**
+	 * Schedules the next run for the earliest not-before time among what can
+	 * still be processed, held back by an outage's site-wide not-before, and no
+	 * sooner than a minute from now.
 	 *
 	 * @return void
 	 */
 	private function reschedule() {
-		global $wpdb;
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one aggregate over the queue.
-		$row = $wpdb->get_row( $wpdb->prepare( "SELECT COUNT(*) AS n, MIN( CAST( COALESCE( nb.meta_value, '0' ) AS UNSIGNED ) ) AS earliest FROM {$wpdb->postmeta} p LEFT JOIN {$wpdb->postmeta} nb ON nb.post_id = p.post_id AND nb.meta_key = %s WHERE p.meta_key = %s", self::META_NOT_BEFORE, self::META_PENDING ), ARRAY_A );
-
-		$remaining = (int) $row['n'];
-		$earliest  = $remaining > 0 ? (int) $row['earliest'] : null;
-
-		foreach ( $this->delete_option_rows( self::OPTION_WINDOW ) as $option ) {
-			if ( ! is_array( $option['value'] ) ) {
-				continue;
-			}
-			++$remaining;
-			$not_before = (int) $option['value']['not_before'];
-			$earliest   = null === $earliest ? $not_before : min( $earliest, $not_before );
-		}
-
-		if ( 0 === $remaining || null === $earliest ) {
+		$state = $this->purge_unprocessable();
+		if ( 0 === $state['remaining'] || null === $state['earliest'] ) {
 			return;
 		}
 
+		$at = max( $this->now() + self::MIN_RESCHEDULE, $state['earliest'], (int) get_option( self::SITE_NOT_BEFORE, 0 ) );
+
 		wp_clear_scheduled_hook( self::DRAIN_HOOK );
-		wp_schedule_single_event( max( $this->now() + self::MIN_RESCHEDULE, $earliest ), self::DRAIN_HOOK );
+		wp_schedule_single_event( $at, self::DRAIN_HOOK );
 	}
 }
