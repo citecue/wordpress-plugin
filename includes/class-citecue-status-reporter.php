@@ -50,6 +50,7 @@ class Citecue_Status_Reporter {
 	const MIN_RESCHEDULE = 60;
 	const RETRY_CAP      = HOUR_IN_SECONDS;
 	const OPTION_WINDOW  = 100;
+	const CAS_TRIES      = 5;
 
 	/**
 	 * Seconds to wait after the first, second, third and fourth failure. A fifth
@@ -325,7 +326,7 @@ class Citecue_Status_Reporter {
 		}
 
 		$report = $this->build( $post, 'deleted' );
-		if ( null === $report ) {
+		if ( ! is_array( $report ) ) {
 			return;
 		}
 
@@ -361,7 +362,7 @@ class Citecue_Status_Reporter {
 		if ( '' === (string) get_post_meta( $post_id, self::META_PENDING, true ) ) {
 			update_post_meta( $post_id, self::META_PENDING, $this->now() );
 		}
-		$this->increment_meta( $post_id, self::META_GENERATION );
+		$this->bump_generation( $post_id );
 		delete_post_meta( $post_id, self::META_ATTEMPTS );
 		delete_post_meta( $post_id, self::META_NOT_BEFORE );
 		delete_post_meta( $post_id, self::META_CAUGHT_UP );
@@ -395,14 +396,18 @@ class Citecue_Status_Reporter {
 	}
 
 	/**
-	 * Atomically adds one to a numeric post meta and returns the new value.
+	 * Adds one to a numeric post meta and returns the new value, or 0 when it
+	 * could not be done.
 	 *
-	 * One UPDATE with LAST_INSERT_ID(expr), read back on the same connection, so
-	 * two concurrent requests can never get the same number.
+	 * A compare-and-swap loop in plain SQL: read the value, then UPDATE it only
+	 * where it still holds what was read, and accept the result only when exactly
+	 * one row changed. Two concurrent requests can never both win the same
+	 * number, and nothing depends on MySQL-only functions or on one connection
+	 * serving both statements (SQLite, read/write-splitting drop-ins).
 	 *
 	 * @param int    $post_id Post ID.
 	 * @param string $key     Meta key.
-	 * @return int
+	 * @return int The new value (always at least 1), or 0 after repeated races.
 	 */
 	private function increment_meta( $post_id, $key ) {
 		global $wpdb;
@@ -410,13 +415,40 @@ class Citecue_Status_Reporter {
 		// Creates the row when missing; a no-op when it exists.
 		add_post_meta( $post_id, $key, 0, true );
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- an atomic increment has no WordPress API.
-		$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = LAST_INSERT_ID( meta_value + 1 ) WHERE post_id = %d AND meta_key = %s", $post_id, $key ) );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- reads the value the statement above set on this connection.
-		$value = (int) $wpdb->get_var( 'SELECT LAST_INSERT_ID()' );
+		for ( $try = 0; $try < self::CAS_TRIES; $try++ ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- must bypass the meta cache to see a concurrent write.
+			$current = $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id ASC LIMIT 1", $post_id, $key ) );
+			if ( null === $current ) {
+				add_post_meta( $post_id, $key, 0, true );
+				continue;
+			}
+			$next = (int) $current + 1;
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- an atomic compare-and-swap has no WordPress API.
+			$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = %s AND meta_value = %s", (string) $next, $post_id, $key, (string) $current ) );
+			if ( 1 === (int) $wpdb->rows_affected ) {
+				wp_cache_delete( $post_id, 'post_meta' );
+				return $next;
+			}
+		}
 
 		wp_cache_delete( $post_id, 'post_meta' );
-		return $value;
+		return 0;
+	}
+
+	/**
+	 * Moves a post's generation to a value it has not had. Only has to change,
+	 * so when the compare-and-swap keeps losing it falls back to a plain write.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return void
+	 */
+	private function bump_generation( $post_id ) {
+		if ( 0 !== $this->increment_meta( $post_id, self::META_GENERATION ) ) {
+			return;
+		}
+		wp_cache_delete( $post_id, 'post_meta' );
+		update_post_meta( $post_id, self::META_GENERATION, (int) get_post_meta( $post_id, self::META_GENERATION, true ) + wp_rand( 1000, 9999 ) );
 	}
 
 	/**
@@ -450,7 +482,9 @@ class Citecue_Status_Reporter {
 	 *
 	 * @param WP_Post|int $post            Post.
 	 * @param string|null $status_override Force a status ('deleted' for a delete report).
-	 * @return array|null The request body, or null when the post can't be reported.
+	 * @return array|null|false The request body; null when the post can't be
+	 *                          reported; false when no sequence number could be
+	 *                          allocated (try again later).
 	 */
 	public function build( $post, $status_override = null ) {
 		$post = get_post( $post );
@@ -479,7 +513,11 @@ class Citecue_Status_Reporter {
 		if ( 'deleted' !== $status ) {
 			$report['edited'] = self::content_edited( $post );
 		}
-		$report['seq']         = $this->increment_meta( $post->ID, self::META_SEQ );
+		$seq = $this->increment_meta( $post->ID, self::META_SEQ );
+		if ( 0 === $seq ) {
+			return false;
+		}
+		$report['seq']         = $seq;
 		$report['observed_at'] = $this->now();
 
 		return $report;
@@ -501,7 +539,7 @@ class Citecue_Status_Reporter {
 		delete_post_meta( $post_id, self::META_NOT_BEFORE );
 		delete_post_meta( $post_id, self::META_CAUGHT_UP );
 		// A report in flight must not back off an entry that no longer exists.
-		$this->increment_meta( $post_id, self::META_GENERATION );
+		$this->bump_generation( $post_id );
 
 		update_post_meta( $post_id, self::META_REPORTED_EDITED, '0' );
 		update_post_meta( $post_id, self::META_REPORTED_PERMALINK, (string) get_permalink( $post_id ) );
@@ -726,6 +764,10 @@ class Citecue_Status_Reporter {
 				return false;
 			}
 			$body = $this->build( $entry['id'] );
+			if ( false === $body ) {
+				// No sequence number to send: leave the mark for the next run.
+				return true;
+			}
 			if ( null === $body ) {
 				$this->clear_post_entry( $entry['id'] );
 				return false;

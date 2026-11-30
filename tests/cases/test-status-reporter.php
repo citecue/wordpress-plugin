@@ -462,6 +462,86 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 		$this->assertSame( 2, $this->reporter->current_seq( $id ) );
 	}
 
+	/**
+	 * Runs a competing write to a meta row just before each of the reporter's own
+	 * UPDATEs of it, as a concurrent request would.
+	 *
+	 * @param string $key   Meta key.
+	 * @param int    $times How many UPDATEs to beat (0 for all of them).
+	 * @return void
+	 */
+	private function race_the_update( $key, $times = 0 ) {
+		global $wpdb;
+		$beaten = 0;
+		$busy   = false;
+		add_filter(
+			'query',
+			function ( $sql ) use ( $key, $times, &$beaten, &$busy ) {
+				global $wpdb;
+				if ( $busy || 0 !== strpos( $sql, "UPDATE {$wpdb->postmeta} SET meta_value" ) || false === strpos( $sql, "'" . $key . "'" ) ) {
+					return $sql;
+				}
+				if ( $times > 0 && $beaten >= $times ) {
+					return $sql;
+				}
+				++$beaten;
+				$busy = true;
+				$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = meta_value + 10 WHERE meta_key = %s", $key ) );
+				$busy = false;
+				return $sql;
+			}
+		);
+	}
+
+	/**
+	 * A competing request that wins the race forces a re-read, never a repeat.
+	 *
+	 * @return void
+	 */
+	public function test_a_sequence_beaten_to_the_update_is_re_read_and_retried() {
+		$id = $this->make_post();
+		$this->assertSame( 1, $this->reporter->build( $id )['seq'] );
+		$this->race_the_update( Citecue_Status_Reporter::META_SEQ, 1 );
+
+		$seq = $this->reporter->build( $id )['seq'];
+
+		$this->assertSame( 12, $seq, 'Read 1, beaten to 11, re-read, took 12.' );
+		$this->assertSame( 12, $this->reporter->current_seq( $id ) );
+	}
+
+	/**
+	 * A sequence that can't be allocated sends nothing and keeps the mark.
+	 *
+	 * @return void
+	 */
+	public function test_a_sequence_that_cannot_be_allocated_sends_nothing_and_keeps_the_mark() {
+		$id = $this->make_post();
+		$this->reporter->mark( $id );
+		$this->race_the_update( Citecue_Status_Reporter::META_SEQ );
+		$this->reply_ok();
+
+		$this->reporter->drain();
+
+		$this->assertSame( 0, $this->http->count( 'content_status' ) );
+		$this->assertTrue( $this->is_pending( $id ) );
+		$this->assertNotFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_generation_that_cannot_be_allocated_still_changes() {
+		$id = $this->make_post();
+		$this->reporter->mark( $id );
+		$before = (int) get_post_meta( $id, Citecue_Status_Reporter::META_GENERATION, true );
+		$this->race_the_update( Citecue_Status_Reporter::META_GENERATION );
+
+		$this->reporter->mark( $id );
+
+		wp_cache_delete( $id, 'post_meta' );
+		$this->assertNotSame( $before, (int) get_post_meta( $id, Citecue_Status_Reporter::META_GENERATION, true ) );
+	}
+
 	// ---------------------------------------------------------------------
 	// The report itself.
 	// ---------------------------------------------------------------------
