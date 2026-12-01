@@ -1780,6 +1780,52 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 	}
 
 	/**
+	 * A category changed back through REST while the new address is in
+	 * flight: the post's own before-state can't show it (an address is built
+	 * from the terms as they are now), so the in-flight report must not count.
+	 *
+	 * @return void
+	 */
+	public function test_a_category_changed_back_while_its_report_is_in_flight_is_reported() {
+		$this->set_permalink_structure( '/%category%/%postname%/' );
+		$old = self::factory()->category->create( array( 'slug' => 'old-cat' ) );
+		$new = self::factory()->category->create( array( 'slug' => 'new-cat' ) );
+		$id  = $this->make_post(
+			array(
+				'post_status'   => 'publish',
+				'post_category' => array( $old ),
+			)
+		);
+		$this->reporter->after_push( $id );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		$save_categories = function ( $categories ) use ( $id ) {
+			$request = new WP_REST_Request( 'POST', '/wp/v2/posts/' . $id );
+			$request->set_param( 'categories', $categories );
+			return rest_do_request( $request )->get_status();
+		};
+		$this->assertSame( 200, $save_categories( array( $new ) ) );
+		$fired = false;
+		$this->during_the_request(
+			function () use ( $old, $save_categories, &$fired ) {
+				if ( ! $fired ) {
+					$fired = true;
+					$save_categories( array( $old ) );
+				}
+			}
+		);
+		$this->reply_ok();
+
+		$this->reporter->drain();
+
+		$this->assertStringContainsString( 'new-cat', $this->sent()['permalink'] );
+		$this->assertTrue( $this->is_pending( $id ), 'The old address is back and CiteCue must hear it.' );
+		$this->reply_ok();
+		$this->now += HOUR_IN_SECONDS;
+		$this->reporter->drain();
+		$this->assertStringContainsString( 'old-cat', $this->sent( 1 )['permalink'] );
+	}
+
+	/**
 	 * A draft's address isn't public, so editing a draft says nothing.
 	 *
 	 * @return void

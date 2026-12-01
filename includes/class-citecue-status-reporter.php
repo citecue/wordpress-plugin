@@ -297,42 +297,42 @@ class Citecue_Status_Reporter {
 	}
 
 	/**
-	 * `wp_after_insert_post`: a live post whose text or address changed, so an
-	 * edit or a new address is reported once, not on every save.
+	 * `wp_after_insert_post`: a live post whose text or address changed since
+	 * the last values reported, so an edit or a new address is reported once,
+	 * not on every save.
 	 *
 	 * This hook, not `post_updated`: the REST controller (the block editor)
 	 * saves categories only after `post_updated`, and with `%category%` in
 	 * the permalinks a new category alone is a new address.
 	 *
-	 * A change is marked when the post now differs from what was last
-	 * reported, or from what it was before this save. The second catches a
-	 * change undone while its report is in flight: the undo matches the last
-	 * acknowledged values, not the ones being sent.
+	 * Every save bumps the generation first, so a report in flight when the
+	 * post changed is never taken as the last word, even when the change
+	 * undoes it and so matches the values last acknowledged. A post's earlier
+	 * address can't be rebuilt to compare against (it is built from the terms
+	 * as they are now), so this is the only safe test. Bumping before reading
+	 * what was reported closes the race with a reply being recorded.
 	 *
 	 * @param int          $post_id     Post ID.
 	 * @param WP_Post      $post        Post after the save.
 	 * @param bool         $update      Whether this was an update.
-	 * @param WP_Post|null $post_before Post before the update.
+	 * @param WP_Post|null $post_before Post before the update (unused).
 	 * @return void
 	 */
 	public function on_after_insert_post( $post_id, $post, $update = true, $post_before = null ) {
+		unset( $post_before );
 		if ( ! $update || ! $post || ! is_post_status_viewable( $post->post_status ) || ! $this->should_track( $post ) ) {
 			return;
 		}
 
-		$edited    = self::content_edited( $post );
-		$permalink = (string) get_permalink( $post );
+		$this->bump_generation( $post_id );
+		wp_cache_delete( $post_id, 'post_meta' );
 
+		$edited             = self::content_edited( $post );
 		$reported_edited    = '1' === (string) get_post_meta( $post_id, self::META_REPORTED_EDITED, true );
+		$permalink          = (string) get_permalink( $post );
 		$reported_permalink = (string) get_post_meta( $post_id, self::META_REPORTED_PERMALINK, true );
-		$changed            = $edited !== $reported_edited || $permalink !== $reported_permalink;
 
-		if ( ! $changed && $post_before instanceof WP_Post ) {
-			$changed = self::content_edited( $post_before ) !== $edited
-				|| (string) get_permalink( $post_before ) !== $permalink;
-		}
-
-		if ( $changed ) {
+		if ( $edited !== $reported_edited || $permalink !== $reported_permalink ) {
 			$this->mark( $post_id );
 		}
 	}
