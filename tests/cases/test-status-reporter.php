@@ -1586,7 +1586,7 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 	}
 
 	// ---------------------------------------------------------------------
-	// wp_after_insert_post: edits and new addresses.
+	// post_updated and wp_after_insert_post: edits and new addresses.
 	// ---------------------------------------------------------------------
 
 	/**
@@ -1823,6 +1823,42 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 		$this->now += HOUR_IN_SECONDS;
 		$this->reporter->drain();
 		$this->assertStringContainsString( 'old-cat', $this->sent( 1 )['permalink'] );
+	}
+
+	/**
+	 * A REST save stores the text first; if a later step fails (a term, meta
+	 * or extra field), wp_after_insert_post never fires, but the edit is
+	 * saved and must still be reported.
+	 *
+	 * @return void
+	 */
+	public function test_an_edit_saved_through_rest_is_reported_even_when_a_later_step_fails() {
+		global $wp_rest_additional_fields;
+		$id = $this->make_post( array( 'post_status' => 'publish' ) );
+		$this->reporter->after_push( $id );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		register_rest_field(
+			'post',
+			'citecue_test_failing_field',
+			array(
+				'update_callback' => static function () {
+					return new WP_Error( 'citecue_test', 'This field never saves.' );
+				},
+			)
+		);
+
+		try {
+			$request = new WP_REST_Request( 'POST', '/wp/v2/posts/' . $id );
+			$request->set_param( 'content', '<p>Edited in the block editor</p>' );
+			$request->set_param( 'citecue_test_failing_field', 'x' );
+			$response = rest_do_request( $request );
+		} finally {
+			unset( $wp_rest_additional_fields['post']['citecue_test_failing_field'] );
+		}
+
+		$this->assertTrue( $response->is_error(), 'The request failed after the text was stored.' );
+		$this->assertStringContainsString( 'Edited in the block editor', get_post( $id )->post_content );
+		$this->assertTrue( $this->is_pending( $id ) );
 	}
 
 	/**

@@ -114,7 +114,8 @@ class Citecue_Status_Reporter {
 	public function register() {
 		add_action( 'transition_post_status', array( $this, 'on_transition_post_status' ), 10, 3 );
 		add_action( 'before_delete_post', array( $this, 'on_before_delete_post' ), 10, 2 );
-		add_action( 'wp_after_insert_post', array( $this, 'on_after_insert_post' ), 10, 4 );
+		add_action( 'post_updated', array( $this, 'on_post_updated' ), 10, 2 );
+		add_action( 'wp_after_insert_post', array( $this, 'on_after_insert_post' ), 10, 3 );
 		add_action( self::DRAIN_HOOK, array( $this, 'drain' ) );
 		add_action( 'update_option_' . Citecue_Settings::OPTION, array( $this, 'on_settings_updated' ), 10, 2 );
 	}
@@ -297,13 +298,38 @@ class Citecue_Status_Reporter {
 	}
 
 	/**
-	 * `wp_after_insert_post`: a live post whose text or address changed since
-	 * the last values reported, so an edit or a new address is reported once,
-	 * not on every save.
+	 * `post_updated`: the text and the slug are stored by now, even when a
+	 * later step of a REST save fails and `wp_after_insert_post` never fires.
 	 *
-	 * This hook, not `post_updated`: the REST controller (the block editor)
-	 * saves categories only after `post_updated`, and with `%category%` in
-	 * the permalinks a new category alone is a new address.
+	 * @param int     $post_id Post ID.
+	 * @param WP_Post $post    Post after the update.
+	 * @return void
+	 */
+	public function on_post_updated( $post_id, $post ) {
+		$this->check_live_post( $post_id, $post );
+	}
+
+	/**
+	 * `wp_after_insert_post`: looks again once the REST controller (the block
+	 * editor) has saved the categories, which it does only after
+	 * `post_updated`; with `%category%` in the permalinks a new category alone
+	 * is a new address.
+	 *
+	 * @param int     $post_id Post ID.
+	 * @param WP_Post $post    Post after the save.
+	 * @param bool    $update  Whether this was an update.
+	 * @return void
+	 */
+	public function on_after_insert_post( $post_id, $post, $update = true ) {
+		if ( $update ) {
+			$this->check_live_post( $post_id, $post );
+		}
+	}
+
+	/**
+	 * Marks a live post whose text or address changed since the last values
+	 * reported, so an edit or a new address is reported once, not on every
+	 * save.
 	 *
 	 * Every save bumps the generation first, so a report in flight when the
 	 * post changed is never taken as the last word, even when the change
@@ -312,15 +338,12 @@ class Citecue_Status_Reporter {
 	 * as they are now), so this is the only safe test. Bumping before reading
 	 * what was reported closes the race with a reply being recorded.
 	 *
-	 * @param int          $post_id     Post ID.
-	 * @param WP_Post      $post        Post after the save.
-	 * @param bool         $update      Whether this was an update.
-	 * @param WP_Post|null $post_before Post before the update (unused).
+	 * @param int          $post_id Post ID.
+	 * @param WP_Post|null $post    Post after the save.
 	 * @return void
 	 */
-	public function on_after_insert_post( $post_id, $post, $update = true, $post_before = null ) {
-		unset( $post_before );
-		if ( ! $update || ! $post || ! is_post_status_viewable( $post->post_status ) || ! $this->should_track( $post ) ) {
+	private function check_live_post( $post_id, $post ) {
+		if ( ! $post || ! is_post_status_viewable( $post->post_status ) || ! $this->should_track( $post ) ) {
 			return;
 		}
 
@@ -1006,7 +1029,7 @@ class Citecue_Status_Reporter {
 	}
 
 	/**
-	 * Stores what was reported, so wp_after_insert_post can tell a new change from the
+	 * Stores what was reported, so check_live_post() can tell a new change from the
 	 * one already sent.
 	 *
 	 * @param array $entry Entry.

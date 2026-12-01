@@ -195,7 +195,7 @@ There is also a public handshake endpoint: `GET /wp-json/citecue/v1/health` → 
 The plugin tells CiteCue when a post or page it pushed changes in WordPress: published, unpublished (draft, pending, private, scheduled or any custom status), trashed, restored, permanently deleted, given a new address, or edited while live. CiteCue applies it so its own record follows the site.
 
 ```
-hook (transition_post_status / before_delete_post / wp_after_insert_post)
+hook (transition_post_status / before_delete_post / post_updated + wp_after_insert_post)
    └─ mark the post: _citecue_report_pending = now, bump _citecue_report_gen
         (a permanent delete builds its whole report now and stores it in the
          non-autoloaded option citecue_deleted_report_<id>)
