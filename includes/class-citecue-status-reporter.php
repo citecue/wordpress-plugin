@@ -505,7 +505,7 @@ class Citecue_Status_Reporter {
 	}
 
 	/**
-	 * The post's current report counter (0 for a post pushed before 1.4.0).
+	 * The post's current report counter (0 for a post pushed before 1.5.0).
 	 *
 	 * @param int $post_id Post ID.
 	 * @return int

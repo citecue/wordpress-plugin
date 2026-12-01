@@ -4,7 +4,7 @@ Tags: ai, ai-crawlers, gptbot, ai-seo, woocommerce
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.4.0
+Stable tag: 1.5.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -142,7 +142,7 @@ Yes. Store pages (cart, checkout, account, all WooCommerce endpoints) are never 
 
 == Upgrade Notice ==
 
-= 1.4.0 =
+= 1.5.0 =
 Tells CiteCue when you publish, unpublish, trash, delete or edit a post it pushed, so CiteCue shows what is really on your site. Needs your site address to start with https. Nothing to reconfigure.
 
 = 1.3.0 =
@@ -168,7 +168,7 @@ The plugin folder is now citecue-ai-auto-fix. If you installed 1.0.0 by uploadin
 
 == Changelog ==
 
-= 1.4.0 =
+= 1.5.0 =
 * New: status reports. When you publish, unpublish, trash, restore or permanently delete a post or page that CiteCue pushed, change its address, or edit the text of a live one, the plugin tells CiteCue, so what CiteCue shows follows what is on your site. It is sent in the background on WP-Cron, never while you are saving, and a slow or unreachable CiteCue cannot hold up the editor.
 * Reports are sent one at a time, at most 20 per run, and a failed one is retried a few times over about an hour (honouring a Retry-After from CiteCue) before it is given up. Settings → CiteCue shows next to the connection status how many reports were given up, if any.
 * Only posts and pages CiteCue pushed are reported, only on a connected site that accepts content pushes, and only while the site address is https. CiteCue's own pushes are never reported back to it.

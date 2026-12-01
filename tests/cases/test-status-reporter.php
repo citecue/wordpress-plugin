@@ -456,7 +456,7 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 	public function test_the_sequence_is_allocated_atomically_and_counts_up_from_zero() {
 		$id = $this->make_post();
 
-		$this->assertSame( 0, $this->reporter->current_seq( $id ), 'A post pushed before 1.4.0 starts at 0.' );
+		$this->assertSame( 0, $this->reporter->current_seq( $id ), 'A post pushed before 1.5.0 starts at 0.' );
 		$this->assertSame( 1, $this->reporter->build( $id )['seq'] );
 		$this->assertSame( 2, $this->reporter->build( $id )['seq'] );
 		$this->assertSame( 2, $this->reporter->current_seq( $id ) );
