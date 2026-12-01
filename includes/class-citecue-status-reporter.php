@@ -114,7 +114,7 @@ class Citecue_Status_Reporter {
 	public function register() {
 		add_action( 'transition_post_status', array( $this, 'on_transition_post_status' ), 10, 3 );
 		add_action( 'before_delete_post', array( $this, 'on_before_delete_post' ), 10, 2 );
-		add_action( 'post_updated', array( $this, 'on_post_updated' ), 10, 3 );
+		add_action( 'wp_after_insert_post', array( $this, 'on_after_insert_post' ), 10, 4 );
 		add_action( self::DRAIN_HOOK, array( $this, 'drain' ) );
 		add_action( 'update_option_' . Citecue_Settings::OPTION, array( $this, 'on_settings_updated' ), 10, 2 );
 	}
@@ -130,8 +130,10 @@ class Citecue_Status_Reporter {
 	public function on_settings_updated( $old_value, $value ) {
 		$was = is_array( $old_value ) && ! empty( $old_value['ingest_enabled'] );
 		$now = is_array( $value ) && ! empty( $value['ingest_enabled'] );
-		if ( $now && ! $was ) {
-			$this->ensure_drain_scheduled();
+		// Not ensure_drain_scheduled(): a drain that ran during the pause left
+		// its retry a day out, and that event must be pulled forward.
+		if ( $now && ! $was && $this->has_pending() ) {
+			$this->schedule_drain_now();
 		}
 	}
 
@@ -295,27 +297,42 @@ class Citecue_Status_Reporter {
 	}
 
 	/**
-	 * `post_updated`: a live post whose text or address changed since the last
-	 * values reported, so an edit or a new slug is reported once, not on every
-	 * save.
+	 * `wp_after_insert_post`: a live post whose text or address changed, so an
+	 * edit or a new address is reported once, not on every save.
 	 *
-	 * @param int     $post_id     Post ID.
-	 * @param WP_Post $post_after  Post after the update.
-	 * @param WP_Post $post_before Post before the update.
+	 * This hook, not `post_updated`: the REST controller (the block editor)
+	 * saves categories only after `post_updated`, and with `%category%` in
+	 * the permalinks a new category alone is a new address.
+	 *
+	 * A change is marked when the post now differs from what was last
+	 * reported, or from what it was before this save. The second catches a
+	 * change undone while its report is in flight: the undo matches the last
+	 * acknowledged values, not the ones being sent.
+	 *
+	 * @param int          $post_id     Post ID.
+	 * @param WP_Post      $post        Post after the save.
+	 * @param bool         $update      Whether this was an update.
+	 * @param WP_Post|null $post_before Post before the update.
 	 * @return void
 	 */
-	public function on_post_updated( $post_id, $post_after, $post_before = null ) {
-		unset( $post_before );
-		if ( ! $post_after || ! is_post_status_viewable( $post_after->post_status ) || ! $this->should_track( $post_after ) ) {
+	public function on_after_insert_post( $post_id, $post, $update = true, $post_before = null ) {
+		if ( ! $update || ! $post || ! is_post_status_viewable( $post->post_status ) || ! $this->should_track( $post ) ) {
 			return;
 		}
 
-		$edited             = self::content_edited( $post_after );
-		$reported_edited    = '1' === (string) get_post_meta( $post_id, self::META_REPORTED_EDITED, true );
-		$permalink          = (string) get_permalink( $post_after );
-		$reported_permalink = (string) get_post_meta( $post_id, self::META_REPORTED_PERMALINK, true );
+		$edited    = self::content_edited( $post );
+		$permalink = (string) get_permalink( $post );
 
-		if ( $edited !== $reported_edited || $permalink !== $reported_permalink ) {
+		$reported_edited    = '1' === (string) get_post_meta( $post_id, self::META_REPORTED_EDITED, true );
+		$reported_permalink = (string) get_post_meta( $post_id, self::META_REPORTED_PERMALINK, true );
+		$changed            = $edited !== $reported_edited || $permalink !== $reported_permalink;
+
+		if ( ! $changed && $post_before instanceof WP_Post ) {
+			$changed = self::content_edited( $post_before ) !== $edited
+				|| (string) get_permalink( $post_before ) !== $permalink;
+		}
+
+		if ( $changed ) {
 			$this->mark( $post_id );
 		}
 	}
@@ -368,10 +385,13 @@ class Citecue_Status_Reporter {
 	public function mark( $post_id ) {
 		$post_id = (int) $post_id;
 
+		// The generation first: a drain finishing between the two steps then
+		// either sees the new generation and marks again, or has already
+		// cleared the mark this one sets.
+		$this->bump_generation( $post_id );
 		if ( '' === (string) get_post_meta( $post_id, self::META_PENDING, true ) ) {
 			update_post_meta( $post_id, self::META_PENDING, $this->now() );
 		}
-		$this->bump_generation( $post_id );
 		delete_post_meta( $post_id, self::META_ATTEMPTS );
 		delete_post_meta( $post_id, self::META_NOT_BEFORE );
 		delete_post_meta( $post_id, self::META_CAUGHT_UP );
@@ -986,7 +1006,7 @@ class Citecue_Status_Reporter {
 	}
 
 	/**
-	 * Stores what was reported, so post_updated can tell a new change from the
+	 * Stores what was reported, so wp_after_insert_post can tell a new change from the
 	 * one already sent.
 	 *
 	 * @param array $entry Entry.

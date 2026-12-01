@@ -746,6 +746,52 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 	}
 
 	/**
+	 * A mark that read the pending meta just before a finishing drain cleared
+	 * it must still leave its change queued: the drain's second generation
+	 * check has already passed by the time the mark bumps the generation.
+	 *
+	 * @return void
+	 */
+	public function test_a_mark_racing_a_finishing_drain_is_not_lost() {
+		$id = $this->make_post();
+		$this->reporter->mark( $id );
+		wp_cache_delete( $id, 'post_meta' );
+		$captured_gen = (int) get_post_meta( $id, Citecue_Status_Reporter::META_GENERATION, true );
+
+		$finish = new ReflectionMethod( Citecue_Status_Reporter::class, 'finish_entry' );
+		$finish->setAccessible( true );
+		$reporter = $this->reporter;
+		$fired    = false;
+		$filter   = function ( $value, $object_id, $key, $single ) use ( $id, $captured_gen, $finish, $reporter, &$fired, &$filter ) {
+			if ( $fired || (int) $object_id !== $id || Citecue_Status_Reporter::META_PENDING !== $key ) {
+				return $value;
+			}
+			$fired = true;
+			remove_filter( 'get_post_metadata', $filter, 10 );
+			// The mark reads the pending meta...
+			wp_cache_delete( $id, 'post_meta' );
+			$read = get_post_meta( $id, $key, $single );
+			// ...then a drain whose report was captured before this change
+			// finishes, before the mark carries on.
+			$finish->invoke(
+				$reporter,
+				array(
+					'kind' => 'post',
+					'id'   => $id,
+					'gen'  => $captured_gen,
+				)
+			);
+			return $single ? array( $read ) : $read;
+		};
+		add_filter( 'get_post_metadata', $filter, 10, 4 );
+
+		$this->reporter->mark( $id );
+
+		$this->assertTrue( $fired );
+		$this->assertTrue( $this->is_pending( $id ), 'The newer change is still queued.' );
+	}
+
+	/**
 	 * @return void
 	 */
 	public function test_a_run_leaves_room_for_the_last_request_inside_the_budget() {
@@ -1540,7 +1586,7 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 	}
 
 	// ---------------------------------------------------------------------
-	// post_updated: edits and new addresses.
+	// wp_after_insert_post: edits and new addresses.
 	// ---------------------------------------------------------------------
 
 	/**
@@ -1614,6 +1660,123 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 			)
 		);
 		$this->assertFalse( $this->is_pending( $id ) );
+	}
+
+	/**
+	 * The block editor saves through REST, which writes the categories only
+	 * after post_updated fired; with %category% in the permalinks, a new
+	 * category alone is a new address.
+	 *
+	 * @return void
+	 */
+	public function test_a_new_category_saved_through_rest_is_a_new_address() {
+		$this->set_permalink_structure( '/%category%/%postname%/' );
+		$old = self::factory()->category->create( array( 'slug' => 'old-cat' ) );
+		$new = self::factory()->category->create( array( 'slug' => 'new-cat' ) );
+		$id  = $this->make_post(
+			array(
+				'post_status'   => 'publish',
+				'post_category' => array( $old ),
+			)
+		);
+		$this->reporter->after_push( $id );
+		$this->assertStringContainsString( 'old-cat', get_post_meta( $id, Citecue_Status_Reporter::META_REPORTED_PERMALINK, true ) );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+
+		$request = new WP_REST_Request( 'POST', '/wp/v2/posts/' . $id );
+		$request->set_param( 'categories', array( $new ) );
+		$response = rest_do_request( $request );
+
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertTrue( $this->is_pending( $id ) );
+		$this->reply_ok();
+		$this->reporter->drain();
+		$this->assertStringContainsString( 'new-cat', $this->sent()['permalink'] );
+	}
+
+	/**
+	 * An edit undone while the report of the edit is in flight: the undo
+	 * matches what was last acknowledged, but not what is being sent, so it
+	 * must go out too.
+	 *
+	 * @return void
+	 */
+	public function test_an_edit_undone_while_its_report_is_in_flight_is_reported() {
+		$id = $this->make_post( array( 'post_status' => 'publish' ) );
+		$this->reporter->after_push( $id );
+		wp_update_post(
+			array(
+				'ID'           => $id,
+				'post_content' => '<p>Edited by hand</p>',
+			)
+		);
+		$fired = false;
+		$this->during_the_request(
+			function () use ( $id, &$fired ) {
+				if ( $fired ) {
+					return;
+				}
+				$fired = true;
+				wp_update_post(
+					array(
+						'ID'           => $id,
+						'post_content' => '<p>Original 1</p>',
+					)
+				);
+			}
+		);
+		$this->reply_ok();
+
+		$this->reporter->drain();
+
+		$this->assertTrue( $this->sent()['edited'] );
+		$this->assertTrue( $this->is_pending( $id ), 'The undo still has to reach CiteCue.' );
+		$this->reply_ok();
+		$this->now += HOUR_IN_SECONDS;
+		$this->reporter->drain();
+		$this->assertFalse( $this->sent( 1 )['edited'] );
+	}
+
+	/**
+	 * The same for an address changed back while the new one is in flight.
+	 *
+	 * @return void
+	 */
+	public function test_a_slug_changed_back_while_its_report_is_in_flight_is_reported() {
+		$id = $this->make_post(
+			array(
+				'post_status' => 'publish',
+				'post_name'   => 'first-slug',
+			)
+		);
+		$this->reporter->after_push( $id );
+		wp_update_post(
+			array(
+				'ID'        => $id,
+				'post_name' => 'second-slug',
+			)
+		);
+		$fired = false;
+		$this->during_the_request(
+			function () use ( $id, &$fired ) {
+				if ( $fired ) {
+					return;
+				}
+				$fired = true;
+				wp_update_post(
+					array(
+						'ID'        => $id,
+						'post_name' => 'first-slug',
+					)
+				);
+			}
+		);
+		$this->reply_ok();
+
+		$this->reporter->drain();
+
+		$this->assertStringContainsString( 'second-slug', $this->sent()['permalink'] );
+		$this->assertTrue( $this->is_pending( $id ), 'The old address is back and CiteCue must hear it.' );
 	}
 
 	/**
@@ -1806,6 +1969,26 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 		$this->plugin->settings->update( array( 'ingest_enabled' => true ) );
 
 		$this->assertNotFalse( wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+	}
+
+	/**
+	 * A drain that ran while pushes were off left its retry a day out; turning
+	 * pushes back on must not wait for it.
+	 *
+	 * @return void
+	 */
+	public function test_switching_content_pushes_on_pulls_a_day_later_drain_forward() {
+		$id = $this->make_post();
+		$this->reporter->mark( $id );
+		$this->plugin->settings->update( array( 'ingest_enabled' => false ) );
+		// WP-Cron takes the event off the schedule before it runs the drain.
+		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
+		$this->reporter->drain();
+		$this->assertSame( self::T0 + DAY_IN_SECONDS, wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
+
+		$this->plugin->settings->update( array( 'ingest_enabled' => true ) );
+
+		$this->assertSame( self::T0, wp_next_scheduled( Citecue_Status_Reporter::DRAIN_HOOK ) );
 	}
 
 	/**
