@@ -76,7 +76,7 @@ wp_cache_flush();
 delete_transient( 'citecue_circuit' );
 delete_transient( 'citecue_ingest_rate' );
 delete_transient( 'citecue_connect_state' );
-// Page/llms.txt/SEO-head transients are salt-keyed and expire on their own
+// Page/llms.txt/sitemap/SEO-head transients are salt-keyed and expire on their own
 // within a day.
 
 wp_clear_scheduled_hook( 'citecue_daily_sync' );

@@ -8,6 +8,7 @@
  *   GET /api/delivery/v2/page      — optimized page for an AI crawler (ETag/304)
  *   GET /api/delivery/v2/seo-head  — enriched head block for one URL (humans)
  *   GET /api/delivery/v2/llms.txt  — llms.txt body (ETag/304)
+ *   GET /api/delivery/v2/sitemap.xml — answer-page sitemap (ETag/304)
  *   POST /api/delivery/v2/content-status — a status change of a CiteCue post
  * the public keyless registry feed:
  *   GET /api/delivery/v1/crawlers  — AI crawler UA token registry
@@ -368,9 +369,31 @@ class Citecue_Api_Client {
 	 * @return array|WP_Error {status, body, etag}
 	 */
 	public function get_llms_txt( $etag = '' ) {
+		return $this->get_project_file( '/api/delivery/v2/llms.txt', $etag );
+	}
+
+	/**
+	 * GET /api/delivery/v2/sitemap.xml — the project's answer pages and
+	 * articles. 404 when there are none, or discovery is off at CiteCue.
+	 *
+	 * @param string $etag Cached ETag for If-None-Match, or ''.
+	 * @return array|WP_Error {status, body, etag}
+	 */
+	public function get_sitemap( $etag = '' ) {
+		return $this->get_project_file( '/api/delivery/v2/sitemap.xml', $etag );
+	}
+
+	/**
+	 * Fetches one of the project's whole-site files, revalidating by ETag.
+	 *
+	 * @param string $path API path.
+	 * @param string $etag Cached ETag for If-None-Match, or ''.
+	 * @return array|WP_Error {status, body, etag}
+	 */
+	private function get_project_file( $path, $etag ) {
 		$endpoint = add_query_arg(
 			array( 'k' => rawurlencode( (string) $this->settings->get( 'public_key' ) ) ),
-			$this->settings->api_base() . '/api/delivery/v2/llms.txt'
+			$this->settings->api_base() . $path
 		);
 
 		$headers = $this->auth_headers();

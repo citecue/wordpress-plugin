@@ -68,7 +68,7 @@ class Citecue_Http_Mock {
 	/**
 	 * Queues a response for an endpoint.
 	 *
-	 * @param string $endpoint One of page|seo_head|llms|config|crawlers|content_status.
+	 * @param string $endpoint One of page|seo_head|llms|sitemap|config|crawlers|content_status.
 	 * @param int    $status   HTTP status code.
 	 * @param string $body     Response body.
 	 * @param array  $headers  Response headers (case-insensitive).
@@ -86,7 +86,7 @@ class Citecue_Http_Mock {
 	/**
 	 * Queues a transport failure (timeout, DNS error, refused connection).
 	 *
-	 * @param string $endpoint One of page|seo_head|llms|config|crawlers|content_status.
+	 * @param string $endpoint One of page|seo_head|llms|sitemap|config|crawlers|content_status.
 	 * @param string $message  Error message.
 	 * @return $this
 	 */
@@ -201,6 +201,9 @@ class Citecue_Http_Mock {
 		}
 		if ( false !== strpos( $url, '/api/delivery/v2/llms.txt' ) ) {
 			return 'llms';
+		}
+		if ( false !== strpos( $url, '/api/delivery/v2/sitemap.xml' ) ) {
+			return 'sitemap';
 		}
 		if ( false !== strpos( $url, '/api/delivery/v2/config' ) ) {
 			return 'config';

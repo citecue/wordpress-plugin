@@ -40,6 +40,7 @@ cloaking.
 - **Gap-filling, not overriding.** The injector captures the rendered `<head>` (buffering from `template_redirect` so a theme printing its own `<title>` in `header.php` is seen too, not just `wp_head` output), reads the slots already filled — title, canonical, each meta name/property, JSON-LD — and drops any CiteCue tag whose slot is taken. Detection by output, so it is correct against SEO plugins and themes it has never heard of. It never emits a second `<title>` or a second canonical.
 - **Nothing from the response is echoed.** Every tag is parsed, checked against an allowlist of shapes, and *rebuilt* from escaped values: only `application/ld+json` scripts (re-encoded with `JSON_HEX_TAG`), only `canonical`/`alternate` links with an http/https `href`, only `<meta>` carrying a `name`/`property`. Attributes outside that set are discarded. A regex that merely inspects remote markup is one quoted attribute away from authorizing something it misread; rebuilding cannot be.
 - **A visitor cannot grow the queue.** The lookup URL is the request's own minus every query argument WordPress does not recognize as a query variable, and scheduling is capped per minute. Without both, `/?x=<random>` — which renders the homepage — would mint unlimited cache keys and cron events. It also keeps order keys, reset tokens and nonces out of what is cached and sent; WooCommerce cart/checkout/account pages are skipped outright, as on the crawler path.
+- **Answer pages are discoverable, to whoever can open them.** `/citecue-sitemap.xml` lists the pages that exist only at CiteCue, and the generated `robots.txt` declares it. Both are shown to matched AI crawlers only: the proxy serves those pages to nobody else, so a search engine given the list would collect 404s. For the same reason its marker is `X-Citecue: crawler-sitemap`, not the Cloudflare Worker's `sitemap`, which CiteCue reads as permission to submit the sitemap to Search Console.
 - **Verification-compatible.** Served pages carry `X-Citecue: served` and llms.txt carries `X-Citecue: llms-txt` — the headers CiteCue's *Verify installation* button probes for.
 
 ## Setup
@@ -231,6 +232,7 @@ With WooCommerce active:
 | `GET /api/delivery/v2/page?k&u&b` | `Bearer ck_live_…` + `X-Citecue-Channel: wordpress` | Optimized page for a crawler request (ETag/304; 404 = pass through; hit recorded server-side) |
 | `GET /api/delivery/v2/seo-head?k&u` | `Bearer ck_live_…` + `X-Citecue-Channel: wordpress` | Enriched head block for one URL, injected into live pages (204 = nothing to inject; 404 = not optimized; fetched on cron, never on a render) |
 | `GET /api/delivery/v2/llms.txt?k` | `Bearer ck_live_…` | llms.txt body (ETag/304) |
+| `GET /api/delivery/v2/sitemap.xml?k` | `Bearer ck_live_…` | Answer-page sitemap, served to AI crawlers only (ETag/304; 404 = nothing to list, or discovery is off) |
 | `POST /api/delivery/v2/content-status` | `Bearer ck_live_…` + `X-Citecue-Channel: wordpress` | Status report for one CiteCue post (see "Status reports"); sent from WP-Cron, never from a visitor's or editor's request |
 | `GET /api/delivery/v1/crawlers` | none (public) | Daily AI-crawler UA token refresh |
 
@@ -243,7 +245,7 @@ With WooCommerce active:
 | `citecue_matched_crawler` | filter | Override per-request crawler matching |
 | `citecue_should_serve` | filter | Veto serving for a specific request |
 | `citecue_serve_timeout` | filter | Delivery API timeout on the serving path (default 3 s) |
-| `citecue_lookup_budget` | filter | Max delivery API lookups per minute across the crawler, llms.txt and metadata-refresh paths combined (default 120); beyond it, requests are answered from cache or passed through |
+| `citecue_lookup_budget` | filter | Max delivery API lookups per minute across the crawler, llms.txt, sitemap and metadata-refresh paths combined (default 120); beyond it, requests are answered from cache or passed through |
 | `citecue_should_inject_seo_head` | filter | Veto SEO head injection for a specific page |
 | `citecue_seo_head_tags` | filter | Change the head tags about to be printed, after the gap-fill — the escape hatch for letting CiteCue win a slot your SEO plugin owns. Output is printed unescaped, so a filter that adds markup owns escaping it |
 | `citecue_seo_head_query_vars` | filter | Query variables kept in the metadata lookup URL (defaults to the site's public query vars); anything else is stripped before caching, scheduling or sending |
@@ -261,7 +263,7 @@ A human page view with metadata switched off does no HTTP, no extra database que
 For a crawler request the cost is one API call, with a 3 s timeout, and only when the local cache cannot answer: optimized bodies are cached for 24 h and revalidated with an ETag, misses are negative-cached for 60 s, and llms.txt is treated as fresh for 5 minutes. A repeat crawl of a cached page is a 304, not a re-download.
 
 - **A persistent object cache is recommended.** Cached bodies are transients. With Redis or Memcached they never touch the database. Without one they are rows in `wp_options` — full HTML documents, one per crawled URL, for up to 24 h. They are not autoloaded, so they cost nothing per request, but a heavily crawled site can hold tens of megabytes there until WordPress's twice-daily transient cleanup runs.
-- **The outbound-call ceiling is per site, not per path.** The 120/minute budget covers crawler lookups, llms.txt and metadata refreshes together, so no mix of traffic can exceed it. Queueing a metadata refresh has its own, separate per-minute cap (20), because that one is spent on the render path where a visitor chooses how many URLs to ask about.
+- **The outbound-call ceiling is per site, not per path.** The 120/minute budget covers crawler lookups, llms.txt, the sitemap and metadata refreshes together, so no mix of traffic can exceed it. Queueing a metadata refresh has its own, separate per-minute cap (20), because that one is spent on the render path where a visitor chooses how many URLs to ask about.
 
 ## What happens if CiteCue is unavailable
 
@@ -274,6 +276,7 @@ The worst case for an AI crawler is one 3 s wait per minute. For a human visitor
 - **Full-page caches / CDNs:** a page cache that serves HTML before WordPress loads will answer AI crawlers with the cached human version. Exclude the AI-crawler user agents from your page cache, or rely on CiteCue's Cloudflare Worker install instead of this plugin when your cache sits in front of PHP. Responses served by this plugin set `DONOTCACHEPAGE` and `Cache-Control: private, no-store` so they are never stored for humans.
 - **Full-page caches and enriched metadata:** the injected tags are the same for every visitor, so a page cache storing them is correct and desirable — unlike the crawler path, this one deliberately does *not* set `DONOTCACHEPAGE`. The consequence is that a page cached before its block was warm keeps the un-enriched copy until that cache entry expires.
 - **Physical `llms.txt`:** a real file in the web root is served by the web server before WordPress runs and therefore wins over the plugin.
+- **`robots.txt`:** the `Sitemap:` line is added to the one WordPress generates. A physical `robots.txt` wins over it, and a page cache in front of WordPress may store either version; the sitemap itself still answers AI crawlers only.
 - **Subdirectory installs:** llms.txt is served at the WordPress root (e.g. `/blog/llms.txt`); the domain-root convention requires a root install (or the Cloudflare Worker).
 - **Uninstall** removes plugin options and scheduled events; content pushed by CiteCue is your content and is kept.
 

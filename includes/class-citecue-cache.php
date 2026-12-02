@@ -419,7 +419,63 @@ class Citecue_Cache {
 	}
 
 	/**
-	 * Age-based freshness check used to decide when to revalidate llms.txt.
+	 * Cached answer-page sitemap, or null.
+	 *
+	 * @return array{body:string,etag:string,cached_at:int}|null
+	 */
+	public function get_sitemap() {
+		$hit = get_transient( 'citecue_smap_' . $this->salt() );
+		return ( is_array( $hit ) && isset( $hit['body'] ) ) ? $hit : null;
+	}
+
+	/**
+	 * Stores the answer-page sitemap.
+	 *
+	 * @param string $body Sitemap XML.
+	 * @param string $etag Response ETag.
+	 * @return void
+	 */
+	public function set_sitemap( $body, $etag ) {
+		set_transient(
+			'citecue_smap_' . $this->salt(),
+			array(
+				'body'      => $body,
+				'etag'      => $etag,
+				'cached_at' => time(),
+			),
+			self::BODY_TTL
+		);
+	}
+
+	/**
+	 * Removes the cached sitemap (CiteCue has nothing to list any more).
+	 *
+	 * @return void
+	 */
+	public function delete_sitemap() {
+		delete_transient( 'citecue_smap_' . $this->salt() );
+	}
+
+	/**
+	 * Whether CiteCue recently reported that there is nothing to list.
+	 *
+	 * @return bool
+	 */
+	public function is_recent_sitemap_miss() {
+		return (bool) get_transient( 'citecue_smap_ms_' . $this->salt() );
+	}
+
+	/**
+	 * Records that CiteCue has nothing to list.
+	 *
+	 * @return void
+	 */
+	public function set_sitemap_miss() {
+		set_transient( 'citecue_smap_ms_' . $this->salt(), 1, self::MISS_TTL );
+	}
+
+	/**
+	 * Age-based freshness check used to decide when to revalidate llms.txt and the sitemap.
 	 *
 	 * @param array $hit         Cache entry.
 	 * @param int   $max_age_sec Freshness window.

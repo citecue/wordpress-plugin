@@ -157,6 +157,54 @@ wp_update_post(
 	)
 );
 
+/**
+ * Fetches a URL as a given user agent, headers included.
+ *
+ * @param string $url        URL to fetch.
+ * @param string $user_agent User agent to send.
+ * @return string Raw response.
+ */
+function fetch_as( $url, $user_agent ) {
+	$ch = curl_init( $url );
+	curl_setopt_array(
+		$ch,
+		array(
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_HEADER         => true,
+			CURLOPT_USERAGENT      => $user_agent,
+			CURLOPT_TIMEOUT        => 15,
+		)
+	);
+	$response = curl_exec( $ch );
+	curl_close( $ch );
+	return (string) $response;
+}
+
+// The answer-page sitemap, for those who can open the pages it lists. The
+// rig's server sends robots.txt through index.php, as a rewriting host does.
+$root    = "http://127.0.0.1:$port";
+$crawler = 'Mozilla/5.0 (compatible; GPTBot/1.2)';
+$search  = 'Mozilla/5.0 (compatible; Googlebot/2.1)';
+$line    = "Sitemap: $root/citecue-sitemap.xml";
+
+if ( getenv( 'RIG_API_BASE' ) ) {
+	echo "  SKIP sitemap body (a real project may have nothing to list)\n";
+} else {
+	$sitemap = fetch_as( "$root/citecue-sitemap.xml", $crawler );
+	check(
+		'an AI crawler gets the sitemap as XML',
+		1 === preg_match( '#^HTTP/\S+ 200#', $sitemap )
+			&& false !== stripos( $sitemap, 'content-type: application/xml' )
+			&& false !== stripos( $sitemap, 'x-citecue: crawler-sitemap' )
+			&& false !== strpos( $sitemap, '/ai-answers/protein' )
+	);
+}
+$refused = fetch_as( "$root/citecue-sitemap.xml", $search );
+check( 'a search engine gets a 404 for it', 1 === preg_match( '#^HTTP/\S+ 404#', $refused ) );
+check( 'robots.txt declares it to an AI crawler', false !== strpos( fetch_as( "$root/robots.txt", $crawler ), $line ) );
+$robots = fetch_as( "$root/robots.txt", $search );
+check( 'robots.txt does not declare it to a search engine', false !== stripos( $robots, 'user-agent: *' ) && false === strpos( $robots, 'citecue-sitemap' ) );
+
 // The request the plugin actually made, not just what it did with the answer.
 // Only the stub keeps a log for us, so these are skipped rather than failed
 // when the rig is pointed at a real CiteCue.

@@ -89,6 +89,15 @@ if ( '/api/delivery/v2/seo-head' === $path ) {
 	exit;
 }
 
+if ( '/api/delivery/v2/sitemap.xml' === $path ) {
+	header( 'Content-Type: application/xml; charset=utf-8' );
+	header( 'ETag: W/"rig"' );
+	echo '<?xml version="1.0" encoding="UTF-8"?>'
+		. '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+		. '<url><loc>https://127.0.0.1/ai-answers/protein</loc></url></urlset>';
+	exit;
+}
+
 if ( '/api/delivery/v2/config' === $path ) {
 	header( 'Content-Type: application/json; charset=utf-8' );
 	echo json_encode(

@@ -99,6 +99,9 @@ final class Citecue_Plugin {
 		$this->reporter->register();
 
 		( new Citecue_Llms_Txt( $this ) )->register();
+		// Before the proxy: both run at priority 0, and the proxy would spend a
+		// page lookup on the sitemap's URL.
+		( new Citecue_Sitemap( $this ) )->register();
 		( new Citecue_Proxy( $this ) )->register();
 		( new Citecue_Seo_Head( $this ) )->register();
 		( new Citecue_Ingest( $this ) )->register();

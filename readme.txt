@@ -4,7 +4,7 @@ Tags: ai, ai-crawlers, gptbot, ai-seo, woocommerce
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.5.0
+Stable tag: 1.6.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -67,6 +67,8 @@ The service is reached at `https://app.citecue.com` (or the origin you pin with 
 Before a URL is cached, queued or sent, every query argument WordPress does not recognise as a query variable is removed from it, so tokens, order keys and nonces that happen to be in the address are never included. WooCommerce cart, checkout, account and order pages are skipped entirely. Responses are cached, empty answers are remembered for a minute, the same per-minute budget caps outbound calls, and a second per-minute cap limits how many refreshes a burst of traffic can queue.
 
 **Serving llms.txt** — when `/llms.txt` is requested and the feature is on. The site's project key is sent to `/api/delivery/v2/llms.txt`. The response is cached.
+
+**Serving the answer-page sitemap** — when an AI crawler requests `/citecue-sitemap.xml` and page serving is on. The site's project key is sent to `/api/delivery/v2/sitemap.xml`. No visitor data is sent. The response is cached. The line added to robots.txt makes no request.
 
 **Refreshing the AI-crawler list** — once a day, on WP-Cron, for a connected site only. An unauthenticated request to `/api/delivery/v1/crawlers` fetches the current list of AI crawler User-Agent tokens, so newly launched crawlers are recognised without a plugin update.
 
@@ -142,6 +144,9 @@ Yes. Store pages (cart, checkout, account, all WooCommerce endpoints) are never 
 
 == Upgrade Notice ==
 
+= 1.6.0 =
+Helps AI crawlers find the answer pages CiteCue serves on your site, with a sitemap only they are shown. Nothing to reconfigure.
+
 = 1.5.0 =
 Tells CiteCue when you publish, unpublish, trash, delete or edit a post it pushed, so CiteCue shows what is really on your site. Needs your site address to start with https. Nothing to reconfigure.
 
@@ -167,6 +172,11 @@ Adds enriched page metadata for live pages. Existing connections need one reconn
 The plugin folder is now citecue-ai-auto-fix. If you installed 1.0.0 by uploading the zip from GitHub, delete the old citecue folder after updating — your settings and connection are stored in the database and carry over untouched.
 
 == Changelog ==
+
+= 1.6.0 =
+* New: a sitemap of your CiteCue answer pages for AI crawlers, at `/citecue-sitemap.xml`, with a `Sitemap:` line for it in the robots.txt WordPress generates. AI crawlers can now find answer pages that nothing on your site links to.
+* Only AI crawlers are shown the sitemap and the line, because only they are served those pages. Search engines and visitors see no change, and your own sitemap is never touched. Pages you publish in WordPress are in your site's own sitemap, as before.
+* It follows the "Help AI and search engines find your answer pages" setting in CiteCue and the page-serving switch here. There is no new setting.
 
 = 1.5.0 =
 * New: status reports. When you publish, unpublish, trash, restore or permanently delete a post or page that CiteCue pushed, change its address, or edit the text of a live one, the plugin tells CiteCue, so what CiteCue shows follows what is on your site. It is sent in the background on WP-Cron, never while you are saving, and a slow or unreachable CiteCue cannot hold up the editor.

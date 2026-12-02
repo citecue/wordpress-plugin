@@ -167,6 +167,15 @@ abstract class Citecue_Test_Case extends WP_UnitTestCase {
 	}
 
 	/**
+	 * An answer-page sitemap handler bound to the plugin under test.
+	 *
+	 * @return Citecue_Sitemap
+	 */
+	protected function sitemap() {
+		return new Citecue_Sitemap( $this->plugin );
+	}
+
+	/**
 	 * A SEO head injector bound to the plugin under test.
 	 *
 	 * @return Citecue_Seo_Head
