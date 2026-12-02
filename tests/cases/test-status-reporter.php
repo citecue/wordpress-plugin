@@ -1119,6 +1119,120 @@ class Test_Citecue_Status_Reporter extends Citecue_Test_Case {
 	}
 
 	/**
+	 * Writes what a CiteCue push in another PHP process leaves behind: the rows
+	 * change, this process's cached copies don't.
+	 *
+	 * @param int $id       Post ID.
+	 * @param int $category Category to move the post to, or 0 to leave it.
+	 * @return int The counter the push returned to CiteCue as its baseline.
+	 */
+	private function push_from_another_process( $id, $category = 0 ) {
+		global $wpdb;
+
+		$content = '<p>Pushed again</p>';
+		$wpdb->update(
+			$wpdb->posts,
+			array(
+				'post_status'  => 'publish',
+				'post_name'    => 'pushed-again',
+				'post_content' => $content,
+			),
+			array( 'ID' => $id )
+		);
+		$wpdb->update(
+			$wpdb->postmeta,
+			array( 'meta_value' => md5( $content ) ),
+			array(
+				'post_id'  => $id,
+				'meta_key' => '_citecue_content_hash',
+			)
+		);
+		if ( $category ) {
+			$wpdb->delete( $wpdb->term_relationships, array( 'object_id' => $id ) );
+			$wpdb->insert(
+				$wpdb->term_relationships,
+				array(
+					'object_id'        => $id,
+					'term_taxonomy_id' => get_term( $category )->term_taxonomy_id,
+				)
+			);
+		}
+		$wpdb->delete(
+			$wpdb->postmeta,
+			array(
+				'post_id'  => $id,
+				'meta_key' => Citecue_Status_Reporter::META_PENDING,
+			)
+		);
+
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s", $id, Citecue_Status_Reporter::META_SEQ ) );
+	}
+
+	/**
+	 * A run loads its posts up front. One that CiteCue pushes while an earlier
+	 * report is in flight gets a number above the push's baseline, so CiteCue
+	 * would believe an old copy.
+	 *
+	 * @return void
+	 */
+	public function test_a_post_pushed_during_the_run_is_reported_as_pushed() {
+		$this->set_permalink_structure( '/%category%/%postname%/' );
+		$old    = self::factory()->category->create( array( 'slug' => 'old-category' ) );
+		$new    = self::factory()->category->create( array( 'slug' => 'new-category' ) );
+		$first  = $this->make_post( array(), '1' );
+		$second = $this->make_post( array( 'post_category' => array( $old ) ), '2' );
+		$this->mark_and_tick( $first );
+		$this->mark_and_tick( $second );
+		get_the_category( $second );
+
+		$baseline = null;
+		$this->during_the_request(
+			function () use ( $second, $new, &$baseline ) {
+				if ( null === $baseline ) {
+					$baseline = $this->push_from_another_process( $second, $new );
+				}
+			}
+		);
+		$this->reply_ok();
+
+		$this->reporter->drain();
+
+		$this->assertSame( 2, $this->http->count( 'content_status' ) );
+		$report = $this->sent( 1 );
+		$this->assertGreaterThan( $baseline, $report['seq'], 'CiteCue will apply this report.' );
+		$this->assertSame( 'publish', $report['status'] );
+		$this->assertSame( 'https://example.org/new-category/pushed-again/', $report['permalink'] );
+		$this->assertFalse( $report['edited'] );
+	}
+
+	/**
+	 * The number is taken before the post is read: a push that lands just
+	 * before it is in the report, and one that lands after it returns a baseline
+	 * the report doesn't beat.
+	 *
+	 * @return void
+	 */
+	public function test_a_push_just_before_the_number_is_taken_is_in_the_report() {
+		$id       = $this->make_post();
+		$baseline = null;
+		$filter   = function ( $sql ) use ( $id, &$baseline ) {
+			if ( null === $baseline && 0 === strpos( $sql, 'SELECT meta_id, meta_value' ) && false !== strpos( $sql, "'" . Citecue_Status_Reporter::META_SEQ . "'" ) ) {
+				$baseline = 0;
+				$baseline = $this->push_from_another_process( $id );
+			}
+			return $sql;
+		};
+		add_filter( 'query', $filter );
+		$report = $this->reporter->build( $id );
+		remove_filter( 'query', $filter );
+
+		$this->assertNotNull( $baseline, 'The push landed.' );
+		$this->assertGreaterThan( $baseline, $report['seq'] );
+		$this->assertSame( 'publish', $report['status'] );
+		$this->assertFalse( $report['edited'] );
+	}
+
+	/**
 	 * @return void
 	 */
 	public function test_a_run_sends_at_most_twenty_oldest_first_and_reschedules_for_the_rest() {

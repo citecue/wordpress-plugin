@@ -576,6 +576,12 @@ class Citecue_Status_Reporter {
 	/**
 	 * Builds a report for a post as it is now, taking the next sequence number.
 	 *
+	 * The number comes first and the post is read after it, from the database.
+	 * A push returns the counter as CiteCue's baseline, so a push that lands
+	 * before the read is in the report, and one that lands after it has a
+	 * baseline the report doesn't beat. The other way round, an old copy could
+	 * go out with a number above the push's.
+	 *
 	 * @param WP_Post|int $post            Post.
 	 * @param string|null $status_override Force a status ('deleted' for a delete report).
 	 * @param bool        $allow_fallback  When no sequence can be allocated, use the counter plus one
@@ -596,6 +602,21 @@ class Citecue_Status_Reporter {
 			return null;
 		}
 
+		$seq = $this->increment_meta( $post->ID, self::META_SEQ );
+		if ( 0 === $seq ) {
+			if ( ! $allow_fallback ) {
+				return false;
+			}
+			$seq = $this->current_seq( $post->ID ) + 1;
+		}
+
+		if ( null === $status_override ) {
+			$post = $this->read_again( $post );
+			if ( ! $post ) {
+				return null;
+			}
+		}
+
 		$status = null !== $status_override ? $status_override : self::normalize_status( $post->post_status );
 
 		$report = array(
@@ -611,17 +632,28 @@ class Citecue_Status_Reporter {
 		if ( 'deleted' !== $status ) {
 			$report['edited'] = self::content_edited( $post );
 		}
-		$seq = $this->increment_meta( $post->ID, self::META_SEQ );
-		if ( 0 === $seq ) {
-			if ( ! $allow_fallback ) {
-				return false;
-			}
-			$seq = $this->current_seq( $post->ID ) + 1;
-		}
 		$report['seq']         = $seq;
 		$report['observed_at'] = $this->now();
 
 		return $report;
+	}
+
+	/**
+	 * Reads a post from the database again, with the meta and terms its report
+	 * is built from. A run loads its posts up front, so by the time one is sent
+	 * the cached copy can be half a minute old.
+	 *
+	 * Not clean_post_cache(): page caches purge on the hook it fires, and
+	 * nothing has changed here.
+	 *
+	 * @param WP_Post $post Post.
+	 * @return WP_Post|null Null when it is gone.
+	 */
+	private function read_again( $post ) {
+		wp_cache_delete( $post->ID, 'posts' );
+		wp_cache_delete( $post->ID, 'post_meta' );
+		clean_object_term_cache( $post->ID, $post->post_type );
+		return get_post( $post->ID );
 	}
 
 	/**
