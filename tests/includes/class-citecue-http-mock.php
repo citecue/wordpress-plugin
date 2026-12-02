@@ -227,6 +227,10 @@ class Citecue_Http_Mock {
 		if ( class_exists( '\WpOrg\Requests\Utility\CaseInsensitiveDictionary' ) ) {
 			return new \WpOrg\Requests\Utility\CaseInsensitiveDictionary( $headers );
 		}
+		// WordPress before 6.2.
+		if ( class_exists( 'Requests_Utility_CaseInsensitiveDictionary' ) ) {
+			return new Requests_Utility_CaseInsensitiveDictionary( $headers );
+		}
 		return $headers;
 	}
 }
