@@ -808,7 +808,7 @@ class Citecue_Status_Reporter {
 				'posts_per_page'         => $limit,
 				'no_found_rows'          => true,
 				'ignore_sticky_posts'    => true,
-				'suppress_filters'       => true,
+				'suppress_filters'       => true, // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.SuppressFilters_suppress_filters -- a translation or visibility plugin's query filter would hide queued posts, and their reports would never go out.
 				'update_post_term_cache' => false,
 				'meta_query'             => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- the queue is post meta by design.
 					'relation'        => 'AND',
