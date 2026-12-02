@@ -67,6 +67,13 @@ final class Citecue_Plugin {
 	public $connect;
 
 	/**
+	 * Status reporter: tells CiteCue when a CiteCue post changes in WordPress.
+	 *
+	 * @var Citecue_Status_Reporter
+	 */
+	public $reporter;
+
+	/**
 	 * Returns (and boots) the singleton.
 	 *
 	 * @return Citecue_Plugin
@@ -88,6 +95,8 @@ final class Citecue_Plugin {
 		$this->activity = new Citecue_Activity_Log();
 		$this->api      = new Citecue_Api_Client( $this->settings );
 		$this->connect  = new Citecue_Connect( $this );
+		$this->reporter = new Citecue_Status_Reporter( $this );
+		$this->reporter->register();
 
 		( new Citecue_Llms_Txt( $this ) )->register();
 		( new Citecue_Proxy( $this ) )->register();
@@ -188,6 +197,10 @@ final class Citecue_Plugin {
 	 * @return void
 	 */
 	public function daily_sync() {
+		// Local only, and before the connection check: marks can outlive a drain
+		// event whatever state the site is in.
+		$this->reporter->ensure_drain_scheduled();
+
 		if ( ! $this->settings->is_connected() ) {
 			return;
 		}
@@ -212,6 +225,9 @@ final class Citecue_Plugin {
 
 		$settings = new Citecue_Settings();
 		$settings->ensure_ingest_secret();
+
+		// Marks left from before a deactivation get their drain back.
+		self::instance()->reporter->ensure_drain_scheduled();
 	}
 
 	/**
@@ -221,6 +237,9 @@ final class Citecue_Plugin {
 	 */
 	public static function deactivate() {
 		wp_clear_scheduled_hook( self::CRON_HOOK );
+		// Pending status reports stay marked on their posts; activate() and the
+		// daily sync schedule the drain again, and they are sent then.
+		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
 		// Queued metadata refreshes, one per URL. wp_unschedule_hook(), not
 		// wp_clear_scheduled_hook(): the latter only clears events whose
 		// arguments match the ones passed, and every one of these carries its

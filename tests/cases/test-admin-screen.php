@@ -152,6 +152,41 @@ class Test_Citecue_Admin_Screen extends Citecue_Test_Case {
 	}
 
 	/**
+	 * Reports to CiteCue that ran out of retries are shown beside the connection
+	 * status, so a person can tell why CiteCue disagrees with their site.
+	 *
+	 * @return void
+	 */
+	public function test_given_up_status_reports_are_shown_with_the_connection_status() {
+		$this->configure_delivery( array( 'project_domain' => 'example.org' ) );
+		update_option(
+			Citecue_Status_Reporter::GIVEN_UP_OPTION,
+			array(
+				'count' => 3,
+				'last'  => 1800000000,
+			),
+			false
+		);
+
+		$html = $this->render();
+
+		$this->assertStringContainsString( 'Status reports', $html );
+		$this->assertStringContainsString( '3 status changes could not be delivered to CiteCue', $html );
+		$this->assertStringContainsString( esc_html( date_i18n( get_option( 'date_format' ), 1800000000 ) ), $html );
+	}
+
+	/**
+	 * A row with nothing to say isn't rendered.
+	 *
+	 * @return void
+	 */
+	public function test_no_status_report_row_when_none_were_given_up() {
+		$this->configure_delivery( array( 'project_domain' => 'example.org' ) );
+
+		$this->assertStringNotContainsString( 'Status reports', $this->render() );
+	}
+
+	/**
 	 * The status card puts a stale publish flag on the row it is about —
 	 * content pushes — and leaves page enhancements, which have not changed,
 	 * reading as they are.

@@ -68,7 +68,7 @@ class Citecue_Http_Mock {
 	/**
 	 * Queues a response for an endpoint.
 	 *
-	 * @param string $endpoint One of page|seo_head|llms|config|crawlers.
+	 * @param string $endpoint One of page|seo_head|llms|config|crawlers|content_status.
 	 * @param int    $status   HTTP status code.
 	 * @param string $body     Response body.
 	 * @param array  $headers  Response headers (case-insensitive).
@@ -86,7 +86,7 @@ class Citecue_Http_Mock {
 	/**
 	 * Queues a transport failure (timeout, DNS error, refused connection).
 	 *
-	 * @param string $endpoint One of page|seo_head|llms|config|crawlers.
+	 * @param string $endpoint One of page|seo_head|llms|config|crawlers|content_status.
 	 * @param string $message  Error message.
 	 * @return $this
 	 */
@@ -190,6 +190,9 @@ class Citecue_Http_Mock {
 		if ( false !== strpos( $url, '/api/delivery/v2/connect/claim' ) ) {
 			return 'connect';
 		}
+		if ( false !== strpos( $url, '/api/delivery/v2/content-status' ) ) {
+			return 'content_status';
+		}
 		if ( false !== strpos( $url, '/api/delivery/v2/seo-head' ) ) {
 			return 'seo_head';
 		}
@@ -223,6 +226,10 @@ class Citecue_Http_Mock {
 	private static function headers( array $headers ) {
 		if ( class_exists( '\WpOrg\Requests\Utility\CaseInsensitiveDictionary' ) ) {
 			return new \WpOrg\Requests\Utility\CaseInsensitiveDictionary( $headers );
+		}
+		// WordPress before 6.2.
+		if ( class_exists( 'Requests_Utility_CaseInsensitiveDictionary' ) ) {
+			return new Requests_Utility_CaseInsensitiveDictionary( $headers );
 		}
 		return $headers;
 	}

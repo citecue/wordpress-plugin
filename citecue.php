@@ -3,7 +3,7 @@
  * Plugin Name:       CiteCue AI Auto-Fix
  * Plugin URI:        https://github.com/citecue/wordpress-plugin
  * Description:       Serves CiteCue-optimized versions of your pages to AI bots and crawlers, adds CiteCue's enriched SEO metadata to your live pages, and lets CiteCue push brand-building draft content into WordPress.
- * Version:           1.3.0
+ * Version:           1.5.0
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            CiteCue
@@ -138,7 +138,7 @@ if ( defined( 'CITECUE_VERSION' ) ) {
 	return;
 }
 
-define( 'CITECUE_VERSION', '1.3.0' );
+define( 'CITECUE_VERSION', '1.5.0' );
 define( 'CITECUE_PLUGIN_FILE', __FILE__ );
 define( 'CITECUE_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 
@@ -151,6 +151,7 @@ require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-connect.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-proxy.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-seo-head.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-llms-txt.php';
+require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-status-reporter.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-ingest.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-admin.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-plugin.php';
