@@ -653,6 +653,8 @@ class Citecue_Status_Reporter {
 		wp_cache_delete( $post->ID, 'posts' );
 		wp_cache_delete( $post->ID, 'post_meta' );
 		clean_object_term_cache( $post->ID, $post->post_type );
+		// Older WordPress leaves cached term queries alone there.
+		wp_cache_delete( 'last_changed', 'terms' );
 		return get_post( $post->ID );
 	}
 
