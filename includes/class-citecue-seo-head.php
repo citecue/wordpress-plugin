@@ -747,12 +747,19 @@ class Citecue_Seo_Head {
 	 * @return array{0:string,1:string}|null
 	 */
 	private static function rebuild_tag( $tag ) {
-		if ( preg_match( '#^<title\b[^>]*>(.*)</title>$#is', $tag, $match ) ) {
-			$text = self::text( $match[1] );
-			return '' === $text ? null : array( 'title', '<title data-citecue="title">' . esc_html( $text ) . '</title>' );
+		$attributes = self::attributes( $tag );
+		// Keep proof only on the specific missing tag we actually inject.
+		$proof = '';
+		if ( isset( $attributes['data-citecue-operation'], $attributes['data-citecue-revision'] )
+			&& preg_match( '/^[A-Za-z0-9:_.-]{1,128}$/D', $attributes['data-citecue-operation'] )
+			&& preg_match( '/^[A-Za-z0-9:_.-]{1,128}$/D', $attributes['data-citecue-revision'] ) ) {
+			$proof = ' data-citecue-operation="' . esc_attr( $attributes['data-citecue-operation'] ) . '" data-citecue-revision="' . esc_attr( $attributes['data-citecue-revision'] ) . '"';
 		}
 
-		$attributes = self::attributes( $tag );
+		if ( preg_match( '#^<title\b[^>]*>(.*)</title>$#is', $tag, $match ) ) {
+			$text = self::text( $match[1] );
+			return '' === $text ? null : array( 'title', '<title data-citecue="title"' . $proof . '>' . esc_html( $text ) . '</title>' );
+		}
 
 		if ( preg_match( '#^<script\b#i', $tag ) ) {
 			$type = isset( $attributes['type'] ) ? strtolower( trim( $attributes['type'] ) ) : '';
@@ -802,13 +809,6 @@ class Citecue_Seo_Head {
 			$content = self::text( isset( $attributes['content'] ) ? $attributes['content'] : '' );
 			if ( '' === $content ) {
 				return null;
-			}
-			// Keep proof only on the specific missing tag we actually inject.
-			$proof = '';
-			if ( isset( $attributes['data-citecue-operation'], $attributes['data-citecue-revision'] )
-				&& preg_match( '/^[A-Za-z0-9:_.-]{1,128}$/D', $attributes['data-citecue-operation'] )
-				&& preg_match( '/^[A-Za-z0-9:_.-]{1,128}$/D', $attributes['data-citecue-revision'] ) ) {
-				$proof = ' data-citecue-operation="' . esc_attr( $attributes['data-citecue-operation'] ) . '" data-citecue-revision="' . esc_attr( $attributes['data-citecue-revision'] ) . '"';
 			}
 			$html = '<meta data-citecue="' . esc_attr( strtolower( $key ) ) . '"' . $proof . ' '
 				. ( $is_property ? 'property' : 'name' ) . '="' . esc_attr( $key ) . '"'

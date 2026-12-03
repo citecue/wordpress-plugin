@@ -323,5 +323,8 @@ class Test_Citecue_Seo_Head_Merge extends Citecue_Test_Case {
 		$tag = '<meta data-citecue="description" name="description" content="A" data-citecue-operation="draft1" data-citecue-revision="revision1">';
 		$this->assertStringContainsString( 'data-citecue-revision="revision1"', implode( '', Citecue_Seo_Head::merge( '', $tag ) ) );
 		$this->assertSame( array(), Citecue_Seo_Head::merge( '<meta name="description" content="A">', $tag ) );
+		$title = '<title data-citecue="title" data-citecue-operation="draft1" data-citecue-revision="revision1">A</title>';
+		$this->assertStringContainsString( 'data-citecue-revision="revision1"', implode( '', Citecue_Seo_Head::merge( '', $title ) ) );
+		$this->assertSame( array(), Citecue_Seo_Head::merge( '<title>A</title>', $title ) );
 	}
 }
