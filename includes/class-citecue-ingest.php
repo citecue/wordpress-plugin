@@ -3,8 +3,9 @@
  * Content ingest: an HMAC-authenticated REST endpoint CiteCue (or any
  * automation holding the shared secret) can push generated brand content to —
  * content briefs, FAQ packs, and other pages that fill gaps where the brand
- * is missing from AI answers. Pushed content lands as a draft by default and
- * is created/updated idempotently by `external_id`.
+ * is missing from AI answers. Pushed content lands with the status the push
+ * asks for, up to the site's Maximum status (Published by default), and is
+ * created/updated idempotently by `external_id`.
  *
  *   POST /wp-json/citecue/v1/content
  *     Headers:

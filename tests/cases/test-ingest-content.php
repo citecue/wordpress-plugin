@@ -76,6 +76,7 @@ class Test_Citecue_Ingest_Content extends Citecue_Test_Case {
 	public function test_a_push_creates_a_draft_post() {
 		$response = $this->push(
 			array(
+				'status'  => 'draft',
 				'title'   => 'Acme FAQ',
 				'content' => '<h2>What is Acme?</h2><p>A company.</p>',
 			)
@@ -92,15 +93,31 @@ class Test_Citecue_Ingest_Content extends Citecue_Test_Case {
 	}
 
 	/**
-	 * Nothing CiteCue pushes is visible until a human says so — that is the
-	 * default the plugin promises.
+	 * Publish in CiteCue means published here, with nothing to set first.
 	 *
 	 * @return void
 	 */
-	public function test_content_is_a_draft_even_when_publish_is_requested() {
+	public function test_a_publish_request_is_published_by_default() {
 		$response = $this->push( array( 'status' => 'publish' ) );
 
-		$this->assertSame( 'draft', get_post_status( $response->get_data()['post_id'] ) );
+		$this->assertSame( 'publish', $response->get_data()['status'] );
+		$this->assertSame( 'publish', get_post_status( $response->get_data()['post_id'] ) );
+	}
+
+	/**
+	 * A site upgrading from a version whose default was Draft publishes the
+	 * very first push after the update.
+	 *
+	 * @return void
+	 */
+	public function test_a_publish_request_is_published_after_the_upgrade() {
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'draft' ) );
+		delete_option( Citecue_Settings::PUBLISH_DEFAULT_OPTION );
+
+		$this->plugin->on_init();
+		$response = $this->push( array( 'status' => 'publish' ) );
+
+		$this->assertSame( 'publish', get_post_status( $response->get_data()['post_id'] ) );
 	}
 
 	/**
@@ -155,7 +172,7 @@ class Test_Citecue_Ingest_Content extends Citecue_Test_Case {
 			1,
 			get_posts(
 				array(
-					'post_status' => 'draft',
+					'post_status' => 'any',
 					'fields'      => 'ids',
 				)
 			)
@@ -361,7 +378,12 @@ class Test_Citecue_Ingest_Content extends Citecue_Test_Case {
 	 */
 	public function test_a_push_that_throws_still_resumes_the_reporter() {
 		$this->report_status_changes();
-		$id = $this->push( array( 'source' => 'citecue_autofix:optp_1' ) )->get_data()['post_id'];
+		$id = $this->push(
+			array(
+				'source' => 'citecue_autofix:optp_1',
+				'status' => 'draft',
+			)
+		)->get_data()['post_id'];
 
 		add_filter(
 			'citecue_ingest_postarr',
@@ -701,7 +723,7 @@ class Test_Citecue_Ingest_Content extends Citecue_Test_Case {
 	public function test_the_response_describes_where_the_content_landed() {
 		$data = $this->push()->get_data();
 
-		$this->assertSame( 'draft', $data['status'] );
+		$this->assertSame( 'publish', $data['status'] );
 		$this->assertStringContainsString( 'post.php', $data['edit_link'] );
 		$this->assertStringContainsString( (string) $data['post_id'], $data['edit_link'] );
 		$this->assertNotEmpty( $data['permalink'] );

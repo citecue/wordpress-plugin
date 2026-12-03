@@ -12,6 +12,7 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 }
 
 delete_option( 'citecue_settings' );
+delete_option( 'citecue_publish_default' );
 delete_option( 'citecue_crawlers' );
 delete_option( 'citecue_activity' );
 delete_option( 'citecue_cache_salt' );
@@ -23,7 +24,7 @@ delete_option( 'citecue_report_given_up' );
 delete_option( 'citecue_report_not_before' );
 
 /*
- * One row per administrator who dismissed the reconnect notice, stored through
+ * One row per administrator and dismissed notice, stored through
  * update_user_option() — so the key carries the site's table prefix.
  *
  * Every site's prefix, not just this one's. WordPress includes this file once,
@@ -35,8 +36,8 @@ delete_option( 'citecue_report_not_before' );
  */
 global $wpdb;
 
-$citecue_dismissal_key = 'citecue_dismissed_seo_head_reconnect';
-$citecue_site_ids      = array( null );
+$citecue_dismissal_keys = array( 'citecue_dismissed_seo_head_reconnect', 'citecue_dismissed_publish_default' );
+$citecue_site_ids       = array( null );
 
 if ( is_multisite() ) {
 	// One indexed query returning ids. Uninstall happens once, so paying for
@@ -50,10 +51,12 @@ if ( is_multisite() ) {
 }
 
 foreach ( $citecue_site_ids as $citecue_site_id ) {
-	delete_metadata( 'user', 0, $wpdb->get_blog_prefix( $citecue_site_id ) . $citecue_dismissal_key, '', true );
+	foreach ( $citecue_dismissal_keys as $citecue_dismissal_key ) {
+		delete_metadata( 'user', 0, $wpdb->get_blog_prefix( $citecue_site_id ) . $citecue_dismissal_key, '', true );
+	}
 }
 
-unset( $citecue_dismissal_key, $citecue_site_ids, $citecue_site_id );
+unset( $citecue_dismissal_key, $citecue_dismissal_keys, $citecue_site_ids, $citecue_site_id );
 
 /*
  * Status reports: one option per permanently deleted post still waiting to be

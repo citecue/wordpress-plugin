@@ -31,7 +31,8 @@ class Test_Citecue_Settings extends Citecue_Test_Case {
 
 	/**
 	 * Serving is on by default, ingest is not — pushing content into someone's
-	 * site is opt-in.
+	 * site is opt-in. Once it is on, a page published in CiteCue is published
+	 * here: Maximum status starts at Published (1.5.1).
 	 *
 	 * @return void
 	 */
@@ -41,7 +42,7 @@ class Test_Citecue_Settings extends Citecue_Test_Case {
 		$this->assertTrue( $defaults['serve_enabled'] );
 		$this->assertTrue( $defaults['llms_txt_enabled'] );
 		$this->assertFalse( $defaults['ingest_enabled'] );
-		$this->assertSame( 'draft', $defaults['ingest_post_status'] );
+		$this->assertSame( 'publish', $defaults['ingest_post_status'] );
 		$this->assertSame( '', $defaults['api_key'] );
 		$this->assertSame( '', $defaults['ingest_secret'] );
 	}
@@ -239,6 +240,8 @@ class Test_Citecue_Settings extends Citecue_Test_Case {
 	 * @return void
 	 */
 	public function test_an_invalid_status_cap_is_ignored() {
+		$this->settings->update( array( 'ingest_post_status' => 'draft' ) );
+
 		$out = $this->settings->sanitize( array( 'ingest_post_status' => 'publish_everything' ) );
 
 		$this->assertSame( 'draft', $out['ingest_post_status'] );
@@ -395,12 +398,12 @@ class Test_Citecue_Settings extends Citecue_Test_Case {
 	}
 
 	/**
-	 * The default cap is Draft, so a fresh install never declares it.
+	 * The default cap is Published, so a fresh install declares it.
 	 *
 	 * @return void
 	 */
-	public function test_a_fresh_install_does_not_declare_publish_live() {
-		$this->assertFalse( $this->settings->declared_capabilities()['publish_live'] );
+	public function test_a_fresh_install_declares_publish_live() {
+		$this->assertTrue( $this->settings->declared_capabilities()['publish_live'] );
 	}
 
 	/**

@@ -4,7 +4,7 @@ Tags: ai, ai-crawlers, gptbot, ai-seo, woocommerce
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.5.0
+Stable tag: 1.5.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -19,8 +19,8 @@ CiteCue AI Auto-Fix is the WordPress end of [CiteCue](https://citecue.com), an a
 * **Page enhancements** — where you have approved one in CiteCue, adds a short facts-and-FAQ section to the end of a page you already have, built from your own answered facts and grounded FAQ entries rather than generated. It is placed only if the page does not already carry one, and it is the only thing this plugin adds that your visitors can see.
 * **Recognises 18 AI crawlers, and learns new ones on its own** — GPTBot, ChatGPT-User, ClaudeBot, PerplexityBot, GoogleOther, Amazonbot, Bytespider, CCBot, meta-externalagent, MistralAI-User, DuckAssistBot and more. The registry refreshes daily from CiteCue, so an agent that launched last week is recognised without updating the plugin.
 * **Never makes a visitor wait** — the path that renders a page for a person reads cache only; nothing on it calls out to the network. A URL with nothing cached yet renders untouched and the fetch is queued for afterwards, so the first visitor to a cold page pays one un-enriched view rather than one slow one. Requests from AI crawlers are the deliberate exception — only a bot is waiting there — and even those are bounded by a three-second timeout, a per-minute lookup budget and a circuit breaker that stops the plugin trying at all while CiteCue is unreachable.
-* **Content from CiteCue** — a signed endpoint through which CiteCue can push new brand-building content (content briefs, FAQ packs, gap-filling pages) into WordPress as drafts for your review.
-* **WooCommerce-aware** — cart, checkout, account pages and cart-modifying links are never intercepted, while product and shop pages are served optimized. Pushed content can also create or enrich WooCommerce products (draft by default, matched by SKU with explicit consent).
+* **Content from CiteCue** — a signed endpoint through which CiteCue can push new brand-building content (content briefs, FAQ packs, gap-filling pages) into WordPress. What you publish in CiteCue goes live; set Maximum status to Draft to review it here first.
+* **WooCommerce-aware** — cart, checkout, account pages and cart-modifying links are never intercepted, while product and shop pages are served optimized. Pushed content can also create or enrich WooCommerce products (matched by SKU with explicit consent).
 
 This plugin requires a CiteCue account — [citecue.com](https://citecue.com) — and does nothing until you connect one. See "External services" below for exactly what is sent where.
 
@@ -32,7 +32,7 @@ Everything above happens on a live request, and that is where the design decisio
 * **It composes with your SEO plugin rather than replacing it.** The metadata layer detects what was actually printed into `<head>` rather than looking for particular plugins, so it behaves correctly beside Yoast, Rank Math, a plugin nobody has heard of, or none at all. Every tag it adds carries a `data-citecue` attribute, so View Source tells you exactly which ones came from CiteCue.
 * **Nothing from the API is trusted as markup.** Every returned tag is parsed, matched against an allowlist of shapes and rebuilt from escaped values, with structured data re-encoded so it cannot escape its own script element.
 * **It never makes a visitor wait on a third party.** The render path reads cache only; a URL with nothing cached yet renders untouched and the fetch is queued to WP-Cron.
-* **Content flows back in.** The signed `citecue/v1` endpoint is how CiteCue delivers new content into WordPress — as drafts, with replayed signatures rejected — so the loop from "this page is missing" to "this page exists" closes without anyone copying and pasting.
+* **Content flows back in.** The signed `citecue/v1` endpoint is how CiteCue delivers new content into WordPress, with replayed signatures rejected, so the loop from "this page is missing" to "this page exists" closes without anyone copying and pasting.
 
 The service behind all of it is at [citecue.com](https://citecue.com).
 
@@ -51,7 +51,7 @@ Until you complete step 2, the plugin makes no outbound requests at all.
 
 == External services ==
 
-This plugin is the WordPress end of CiteCue, a hosted service at [citecue.com](https://citecue.com) that generates AI-optimized versions of your pages. The optimized pages, your llms.txt and the pushed draft content are all produced by that service, so the plugin cannot work without it. Nothing below happens until an administrator connects the site.
+This plugin is the WordPress end of CiteCue, a hosted service at [citecue.com](https://citecue.com) that generates AI-optimized versions of your pages. The optimized pages, your llms.txt and the pushed content are all produced by that service, so the plugin cannot work without it. Nothing below happens until an administrator connects the site.
 
 Terms of Service: [citecue.com/terms](https://citecue.com/terms)
 Privacy Policy: [citecue.com/privacy](https://citecue.com/privacy)
@@ -76,7 +76,7 @@ Before a URL is cached, queued or sent, every query argument WordPress does not 
 
 Every outbound request identifies itself with a `CiteCue-WordPress/<version> (+<your site URL>)` User-Agent.
 
-In the other direction: when content pushes are enabled, CiteCue sends new content to this site's `citecue/v1` REST route. Each request is signed with the shared secret exchanged during connection, replayed signatures are rejected, and the content is created as a draft unless you raise that limit yourself.
+In the other direction: when content pushes are enabled, CiteCue sends new content to this site's `citecue/v1` REST route. Each request is signed with the shared secret exchanged during connection, replayed signatures are rejected, and the content is never made more visible than your Maximum status setting, which is Published unless you lower it.
 
 == Frequently Asked Questions ==
 
@@ -134,13 +134,16 @@ Nothing visible: a circuit breaker stops API calls for a minute and every crawle
 
 = Does pushed content go live automatically? =
 
-By default it is created as a draft. You can raise the cap to "Pending review" or "Published" in the settings.
+Yes, when you publish it in CiteCue. To review it in WordPress first, set Maximum status to "Draft" or "Pending review" in Settings → CiteCue. Before 1.5.1 the setting started at Draft; updating moves a site on Draft to Published once, says so on the Plugins and settings screens, and never changes your choice again.
 
 = Is WooCommerce supported? =
 
-Yes. Store pages (cart, checkout, account, all WooCommerce endpoints) are never intercepted, and product/shop pages are served optimized like any other page. With WooCommerce active, pushed content may also create draft products or enrich existing ones (matched by SKU, only with an explicit force flag).
+Yes. Store pages (cart, checkout, account, all WooCommerce endpoints) are never intercepted, and product/shop pages are served optimized like any other page. With WooCommerce active, pushed content may also create products or enrich existing ones (matched by SKU, only with an explicit force flag).
 
 == Upgrade Notice ==
+
+= 1.5.1 =
+Pages you publish in CiteCue now go live on your site instead of waiting as drafts. If Maximum status is Draft, updating moves it to Published once. To keep drafts, set it back to Draft in Settings → CiteCue.
 
 = 1.5.0 =
 Tells CiteCue when you publish, unpublish, trash, delete or edit a post it pushed, so CiteCue shows what is really on your site. Needs your site address to start with https. Nothing to reconfigure.
@@ -167,6 +170,11 @@ Adds enriched page metadata for live pages. Existing connections need one reconn
 The plugin folder is now citecue-ai-auto-fix. If you installed 1.0.0 by uploading the zip from GitHub, delete the old citecue folder after updating — your settings and connection are stored in the database and carry over untouched.
 
 == Changelog ==
+
+= 1.5.1 =
+* Publishing a page in CiteCue now publishes it here. Maximum status starts at Published; it used to start at Draft, which kept every page CiteCue published as a draft until someone changed the setting.
+* Updating moves a site whose Maximum status is Draft to Published, once, and says so on the Plugins and settings screens. Set it back to Draft and it stays there. Pending review is left alone.
+* Pages already waiting as drafts are not published by the update.
 
 = 1.5.0 =
 * New: status reports. When you publish, unpublish, trash, restore or permanently delete a post or page that CiteCue pushed, change its address, or edit the text of a live one, the plugin tells CiteCue, so what CiteCue shows follows what is on your site. It is sent in the background on WP-Cron, never while you are saving, and a slow or unreachable CiteCue cannot hold up the editor.
