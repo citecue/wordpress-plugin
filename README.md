@@ -161,7 +161,7 @@ Signatures are **single-use**: replaying a captured request is rejected with `40
 | `content` | string, required | Post body HTML (sanitized with `wp_kses_post`) |
 | `excerpt` | string | |
 | `slug` | string | |
-| `status` | `draft`\|`pending`\|`publish` | Capped by the "Maximum status" setting (default `publish` since 1.5.1, which moves a stored `draft` once on upgrade: `Citecue_Settings::adopt_publish_default()`). With the cap at Published, the plugin tells CiteCue so at connect (`publish_live`) |
+| `status` | `draft`\|`pending`\|`publish` | Capped by the "Maximum status" setting (default `publish` since 1.5.1, which moves a stored `draft` once on upgrade: `Citecue_Settings::adopt_publish_default()`). Left out or unknown: a new post is a draft and an existing one keeps its own status, up to the cap (before 1.5.1 it got the cap). With the cap at Published, the plugin tells CiteCue so at connect (`publish_live`) |
 | `type` | `post`\|`page`\|`product` | Default from settings; `product` requires WooCommerce |
 | `categories` | string[] | Term names, created if missing (posts → `category`, products → `product_cat`) |
 | `tags` | string[] | Term names (posts → `post_tag`, products → `product_tag`) |

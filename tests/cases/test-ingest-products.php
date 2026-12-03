@@ -113,6 +113,8 @@ class Test_Citecue_Ingest_Products extends Citecue_Test_Case {
 	 * @return void
 	 */
 	public function test_products_respect_the_status_cap() {
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'draft' ) );
+
 		$response = $this->push(
 			array(
 				'type'   => 'product',

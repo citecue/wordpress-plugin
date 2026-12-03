@@ -175,6 +175,7 @@ The plugin folder is now citecue-ai-auto-fix. If you installed 1.0.0 by uploadin
 * Publishing a page in CiteCue now publishes it here. Maximum status starts at Published; it used to start at Draft, which kept every page CiteCue published as a draft until someone changed the setting.
 * Updating moves a site whose Maximum status is Draft to Published, once, and says so on the Plugins and settings screens. Set it back to Draft and it stays there. Pending review is left alone.
 * Pages already waiting as drafts are not published by the update.
+* A push that names no status no longer takes Maximum status as its own: a new post is a draft, and an existing post keeps the status it has. CiteCue always names one. This matters only if another tool uses the content endpoint and relied on Maximum status being Published.
 
 = 1.5.0 =
 * New: status reports. When you publish, unpublish, trash, restore or permanently delete a post or page that CiteCue pushed, change its address, or edit the text of a live one, the plugin tells CiteCue, so what CiteCue shows follows what is on your site. It is sent in the background on WP-Cron, never while you are saving, and a slow or unreachable CiteCue cannot hold up the editor.

@@ -143,16 +143,70 @@ class Test_Citecue_Ingest_Content extends Citecue_Test_Case {
 	 */
 	public function provide_status_caps() {
 		return array(
-			'draft cap holds publish'      => array( 'draft', 'publish', 'draft' ),
-			'draft cap holds pending'      => array( 'draft', 'pending', 'draft' ),
-			'pending cap allows pending'   => array( 'pending', 'pending', 'pending' ),
-			'pending cap holds publish'    => array( 'pending', 'publish', 'pending' ),
-			'pending cap allows draft'     => array( 'pending', 'draft', 'draft' ),
-			'publish cap allows publish'   => array( 'publish', 'publish', 'publish' ),
-			'publish cap allows draft'     => array( 'publish', 'draft', 'draft' ),
-			'unknown request falls to cap' => array( 'pending', 'nonsense', 'pending' ),
-			'no request falls to cap'      => array( 'pending', '', 'pending' ),
+			'draft cap holds publish'    => array( 'draft', 'publish', 'draft' ),
+			'draft cap holds pending'    => array( 'draft', 'pending', 'draft' ),
+			'pending cap allows pending' => array( 'pending', 'pending', 'pending' ),
+			'pending cap holds publish'  => array( 'pending', 'publish', 'pending' ),
+			'pending cap allows draft'   => array( 'pending', 'draft', 'draft' ),
+			'publish cap allows publish' => array( 'publish', 'publish', 'publish' ),
+			'publish cap allows draft'   => array( 'publish', 'draft', 'draft' ),
+			'unknown request is a draft' => array( 'publish', 'nonsense', 'draft' ),
+			'no request is a draft'      => array( 'publish', '', 'draft' ),
 		);
+	}
+
+	/**
+	 * Only a push that says publish may make a post public: Maximum status is a
+	 * ceiling, not an instruction.
+	 *
+	 * @return void
+	 */
+	public function test_a_push_without_a_status_creates_a_draft() {
+		$response = $this->push();
+
+		$this->assertSame( 'publish', $this->plugin->settings->get( 'ingest_post_status' ) );
+		$this->assertSame( 'draft', $response->get_data()['status'] );
+	}
+
+	/**
+	 * Updating the text of a live post must not take it down because the push
+	 * left the status out, nor publish one that is still a draft.
+	 *
+	 * @return void
+	 */
+	public function test_an_update_without_a_status_keeps_the_posts_own() {
+		$live = $this->push( array( 'status' => 'publish' ) )->get_data()['post_id'];
+		$this->push( array( 'content' => '<p>Second version.</p>' ) );
+		$this->assertSame( 'publish', get_post_status( $live ) );
+		$this->assertStringContainsString( 'Second version', get_post( $live )->post_content );
+
+		$draft = $this->push(
+			array(
+				'external_id' => 'faq-pack-2',
+				'status'      => 'draft',
+			)
+		)->get_data()['post_id'];
+		$this->push(
+			array(
+				'external_id' => 'faq-pack-2',
+				'content'     => '<p>Second version.</p>',
+			)
+		);
+		$this->assertSame( 'draft', get_post_status( $draft ) );
+	}
+
+	/**
+	 * The cap still holds for a status the post already had.
+	 *
+	 * @return void
+	 */
+	public function test_an_update_without_a_status_is_still_capped() {
+		$live = $this->push( array( 'status' => 'publish' ) )->get_data()['post_id'];
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'draft' ) );
+
+		$this->push( array( 'content' => '<p>Second version.</p>' ) );
+
+		$this->assertSame( 'draft', get_post_status( $live ) );
 	}
 
 	/**
@@ -723,7 +777,7 @@ class Test_Citecue_Ingest_Content extends Citecue_Test_Case {
 	public function test_the_response_describes_where_the_content_landed() {
 		$data = $this->push()->get_data();
 
-		$this->assertSame( 'publish', $data['status'] );
+		$this->assertSame( 'draft', $data['status'] );
 		$this->assertStringContainsString( 'post.php', $data['edit_link'] );
 		$this->assertStringContainsString( (string) $data['post_id'], $data['edit_link'] );
 		$this->assertNotEmpty( $data['permalink'] );
