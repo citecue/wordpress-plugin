@@ -17,6 +17,13 @@ class Citecue_Settings {
 	const OPTION = 'citecue_settings';
 
 	/**
+	 * What adopt_publish_default() did on this site: 'raised' when it moved
+	 * Maximum status from Draft to Published, 'kept' when there was nothing to
+	 * move. Absent until it has run. Autoloaded: it is read on every request.
+	 */
+	const PUBLISH_DEFAULT_OPTION = 'citecue_publish_default';
+
+	/**
 	 * Default CiteCue app origin. Overridable per-install for self-hosted /
 	 * staging deployments of the CiteCue app.
 	 */
@@ -73,7 +80,10 @@ class Citecue_Settings {
 			// happened, or since been resolved.
 			'content_push_revoked_at' => 0,
 			'ingest_secret'           => '',
-			'ingest_post_status'      => 'draft',
+			// The most visible a push may become. Published since 1.5.1: CiteCue
+			// asks for a live post only when someone there chose to publish, so
+			// holding it as a draft here made Publish look broken.
+			'ingest_post_status'      => 'publish',
 			'ingest_post_type'        => 'post',
 			'ingest_author'           => 0,
 		);
@@ -117,6 +127,48 @@ class Citecue_Settings {
 		// "keep the stored one", not "erase it"). Re-reading is the only way to
 		// hold the value that actually landed.
 		$this->values = null;
+	}
+
+	/**
+	 * Moves a site off the Draft default of versions before 1.5.1, once.
+	 *
+	 * Those versions saved the default with every other setting, so a stored
+	 * Draft cannot be told apart from one an owner chose. It is moved either
+	 * way, the administrator is told (see Citecue_Admin), and whatever they set
+	 * afterwards is never touched again. Pending review was never a default, so
+	 * it is always a choice and stays.
+	 *
+	 * Runs on `init`, because an update does not fire the activation hook and a
+	 * push can be the first request the new version answers.
+	 *
+	 * @return void
+	 */
+	public function adopt_publish_default() {
+		if ( false !== get_option( self::PUBLISH_DEFAULT_OPTION ) ) {
+			return;
+		}
+
+		$stored = get_option( self::OPTION );
+		$raise  = is_array( $stored ) && isset( $stored['ingest_post_status'] ) && 'draft' === $stored['ingest_post_status'];
+
+		if ( $raise ) {
+			$this->update( array( 'ingest_post_status' => 'publish' ) );
+		}
+		// After the move, so a request that dies between the two runs it again.
+		update_option( self::PUBLISH_DEFAULT_OPTION, $raise ? 'raised' : 'kept' );
+	}
+
+	/**
+	 * Whether the upgrade is what made this site publish live, so its
+	 * administrator is owed an explanation. Only while pushes are accepted and
+	 * the status still stands: otherwise nothing here goes live because of it.
+	 *
+	 * @return bool
+	 */
+	public function publish_default_was_raised() {
+		return 'raised' === get_option( self::PUBLISH_DEFAULT_OPTION )
+			&& (bool) $this->get( 'ingest_enabled' )
+			&& 'publish' === (string) $this->get( 'ingest_post_status' );
 	}
 
 	/**

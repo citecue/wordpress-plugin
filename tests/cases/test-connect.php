@@ -249,7 +249,12 @@ class Test_Citecue_Connect extends Citecue_Test_Case {
 	 * @return void
 	 */
 	public function test_switching_injection_off_withdraws_every_delivery_capability() {
-		$this->plugin->settings->update( array( 'seo_head_enabled' => false ) );
+		$this->plugin->settings->update(
+			array(
+				'seo_head_enabled'   => false,
+				'ingest_post_status' => 'draft',
+			)
+		);
 		$this->http->queue( 'connect', 200, $this->claim_payload() );
 
 		$this->connect->claim( 'one-time-code' );
@@ -289,6 +294,7 @@ class Test_Citecue_Connect extends Citecue_Test_Case {
 	 * @return void
 	 */
 	public function test_a_claim_records_the_declared_capability_set() {
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'draft' ) );
 		$this->http->queue( 'connect', 200, $this->claim_payload() );
 
 		$this->connect->claim( 'one-time-code' );
@@ -347,6 +353,7 @@ class Test_Citecue_Connect extends Citecue_Test_Case {
 	 * @return void
 	 */
 	public function test_moving_the_maximum_status_after_connecting_asks_for_a_reconnect() {
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'draft' ) );
 		$this->http->queue( 'connect', 200, $this->claim_payload( array( 'ingest' => true ) ) );
 		$this->connect->claim( 'one-time-code' );
 		$this->assertFalse( $this->plugin->settings->needs_seo_head_reconnect() );

@@ -115,6 +115,74 @@ class Test_Citecue_Lifecycle extends Citecue_Test_Case {
 	}
 
 	/**
+	 * Versions before 1.5.1 saved Draft as the default Maximum status, so a page
+	 * published in CiteCue waited in WordPress. The upgrade moves it once.
+	 *
+	 * @dataProvider saved_maximum_statuses
+	 *
+	 * @param string $saved    Maximum status saved before the upgrade.
+	 * @param string $expected Maximum status after it.
+	 * @param string $recorded What the upgrade records it did.
+	 * @return void
+	 */
+	public function test_the_upgrade_moves_a_draft_maximum_status_to_published( $saved, $expected, $recorded ) {
+		$this->configure_delivery( array( 'ingest_post_status' => $saved ) );
+		delete_option( Citecue_Settings::PUBLISH_DEFAULT_OPTION );
+
+		$this->plugin->on_init();
+
+		$this->assertSame( $expected, $this->plugin->settings->get( 'ingest_post_status' ) );
+		$this->assertSame( $recorded, get_option( Citecue_Settings::PUBLISH_DEFAULT_OPTION ) );
+		$this->assertSame( self::API_KEY, $this->plugin->settings->get( 'api_key' ) );
+	}
+
+	/**
+	 * @return array<string, array{0: string, 1: string, 2: string}>
+	 */
+	public function saved_maximum_statuses() {
+		return array(
+			'draft moves'              => array( 'draft', 'publish', 'raised' ),
+			'pending is left alone'    => array( 'pending', 'pending', 'kept' ),
+			'published stays as it is' => array( 'publish', 'publish', 'kept' ),
+		);
+	}
+
+	/**
+	 * An owner who sets Draft again after the upgrade keeps it.
+	 *
+	 * @return void
+	 */
+	public function test_the_upgrade_never_overrides_a_later_choice() {
+		$this->configure_delivery( array( 'ingest_post_status' => 'draft' ) );
+		delete_option( Citecue_Settings::PUBLISH_DEFAULT_OPTION );
+		$this->plugin->on_init();
+
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'draft' ) );
+		$this->plugin->on_init();
+
+		$this->assertSame( 'draft', $this->plugin->settings->get( 'ingest_post_status' ) );
+	}
+
+	/**
+	 * A new install has no earlier default to move, so there is nothing to
+	 * tell its administrator about, and a Draft chosen later stays.
+	 *
+	 * @return void
+	 */
+	public function test_a_new_install_has_nothing_to_upgrade() {
+		delete_option( Citecue_Settings::OPTION );
+		delete_option( Citecue_Settings::PUBLISH_DEFAULT_OPTION );
+		$this->reset_settings_cache();
+
+		Citecue_Plugin::activate();
+		$this->reset_settings_cache();
+		$this->plugin->on_init();
+
+		$this->assertSame( 'publish', $this->plugin->settings->get( 'ingest_post_status' ) );
+		$this->assertSame( 'kept', get_option( Citecue_Settings::PUBLISH_DEFAULT_OPTION ) );
+	}
+
+	/**
 	 * @return void
 	 */
 	public function test_the_daily_sync_refreshes_the_crawler_registry() {
@@ -397,6 +465,7 @@ class Test_Citecue_Lifecycle extends Citecue_Test_Case {
 		$this->run_uninstall();
 
 		$this->assertFalse( get_option( Citecue_Settings::OPTION ) );
+		$this->assertFalse( get_option( Citecue_Settings::PUBLISH_DEFAULT_OPTION ) );
 		$this->assertFalse( get_option( Citecue_Activity_Log::OPTION ) );
 		$this->assertFalse( get_option( Citecue_Crawlers::OPTION ) );
 		// Left behind, this outlives a reinstall and reports the previous
@@ -414,10 +483,12 @@ class Test_Citecue_Lifecycle extends Citecue_Test_Case {
 	public function test_uninstall_removes_dismissed_notices() {
 		$user_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
 		update_user_option( $user_id, Citecue_Admin::DISMISSED_OPTION_PREFIX . 'seo_head_reconnect', time() );
+		update_user_option( $user_id, Citecue_Admin::DISMISSED_OPTION_PREFIX . 'publish_default', time() );
 
 		$this->run_uninstall();
 
 		$this->assertEmpty( get_user_option( Citecue_Admin::DISMISSED_OPTION_PREFIX . 'seo_head_reconnect', $user_id ) );
+		$this->assertEmpty( get_user_option( Citecue_Admin::DISMISSED_OPTION_PREFIX . 'publish_default', $user_id ) );
 	}
 
 	/**

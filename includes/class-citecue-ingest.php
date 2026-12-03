@@ -3,8 +3,9 @@
  * Content ingest: an HMAC-authenticated REST endpoint CiteCue (or any
  * automation holding the shared secret) can push generated brand content to —
  * content briefs, FAQ packs, and other pages that fill gaps where the brand
- * is missing from AI answers. Pushed content lands as a draft by default and
- * is created/updated idempotently by `external_id`.
+ * is missing from AI answers. Pushed content lands with the status the push
+ * asks for, up to the site's Maximum status (Published by default), and is
+ * created/updated idempotently by `external_id`.
  *
  *   POST /wp-json/citecue/v1/content
  *     Headers:
@@ -209,7 +210,6 @@ class Citecue_Ingest {
 		$content = wp_kses_post( $content_raw );
 
 		$settings = $this->plugin->settings;
-		$status   = $this->resolve_status( isset( $params['status'] ) ? (string) $params['status'] : '' );
 
 		$requested_type = isset( $params['type'] ) ? (string) $params['type'] : '';
 		if ( 'product' === $requested_type && ! class_exists( 'WooCommerce' ) ) {
@@ -281,6 +281,8 @@ class Citecue_Ingest {
 				)
 			);
 		}
+
+		$status = $this->resolve_status( isset( $params['status'] ) ? (string) $params['status'] : '', $existing_id );
 
 		// CiteCue knows what it is writing, so the status reporter must not send
 		// it back as a change made in WordPress. Resumed in `finally`: every
@@ -404,10 +406,15 @@ class Citecue_Ingest {
 	 * maximum (draft < pending < publish). Pushed content can never be more
 	 * visible than the site owner allowed.
 	 *
-	 * @param string $requested Requested status ('' for none).
+	 * A push that names no status, or one this does not know, never makes
+	 * anything public by itself: a new post is a draft, and an existing one keeps
+	 * the status it has, up to the same maximum.
+	 *
+	 * @param string $requested   Requested status ('' for none).
+	 * @param int    $existing_id Post being updated, 0 for a new one.
 	 * @return string
 	 */
-	private function resolve_status( $requested ) {
+	private function resolve_status( $requested, $existing_id ) {
 		$rank = array(
 			'draft'   => 0,
 			'pending' => 1,
@@ -418,7 +425,10 @@ class Citecue_Ingest {
 			$cap = 'draft';
 		}
 		if ( ! isset( $rank[ $requested ] ) ) {
-			return $cap;
+			$requested = $existing_id ? (string) get_post_status( $existing_id ) : 'draft';
+		}
+		if ( ! isset( $rank[ $requested ] ) ) {
+			$requested = 'draft'; // An existing post that is scheduled or private.
 		}
 		return $rank[ $requested ] <= $rank[ $cap ] ? $requested : $cap;
 	}

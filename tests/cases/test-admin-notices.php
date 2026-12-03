@@ -244,6 +244,70 @@ class Test_Citecue_Admin_Notices extends Citecue_Test_Case {
 	}
 
 	/**
+	 * Puts the site in the state the upgrade leaves: Maximum status moved from
+	 * the old Draft default to Published, on a site that accepts pushes.
+	 *
+	 * @param array $overrides Settings to override.
+	 * @return void
+	 */
+	private function upgrade_from_the_draft_default( array $overrides = array() ) {
+		$this->configure_delivery(
+			array_merge(
+				array(
+					'ingest_enabled'     => true,
+					'ingest_post_status' => 'publish',
+				),
+				$overrides
+			)
+		);
+		update_option( Citecue_Settings::PUBLISH_DEFAULT_OPTION, 'raised' );
+	}
+
+	/**
+	 * The upgrade changed what happens to pages on this site, so it says so,
+	 * says how to undo it, and can be dismissed.
+	 *
+	 * @return void
+	 */
+	public function test_the_publish_default_change_is_announced() {
+		$this->upgrade_from_the_draft_default();
+
+		$html = $this->notices_on( 'plugins' );
+
+		$this->assertStringContainsString( 'now go live on this site', $html );
+		$this->assertStringContainsString( 'set Maximum status to Draft', $html );
+		$this->assertStringContainsString( 'citecue_dismiss=publish_default', $html );
+	}
+
+	/**
+	 * Nothing to announce where nothing changed, where pushes are off, or once
+	 * the owner has set the status themselves.
+	 *
+	 * @return void
+	 */
+	public function test_the_publish_default_change_is_announced_only_where_it_matters() {
+		$this->upgrade_from_the_draft_default( array( 'ingest_enabled' => false ) );
+		$this->assertStringNotContainsString( 'now go live on this site', $this->notices_on( 'plugins' ) );
+
+		$this->upgrade_from_the_draft_default( array( 'ingest_post_status' => 'draft' ) );
+		$this->assertStringNotContainsString( 'now go live on this site', $this->notices_on( 'plugins' ) );
+
+		$this->upgrade_from_the_draft_default();
+		update_option( Citecue_Settings::PUBLISH_DEFAULT_OPTION, 'kept' );
+		$this->assertStringNotContainsString( 'now go live on this site', $this->notices_on( 'plugins' ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_the_publish_default_notice_stays_dismissed() {
+		$this->upgrade_from_the_draft_default();
+		update_user_option( $this->user_id, Citecue_Admin::DISMISSED_OPTION_PREFIX . 'publish_default', time() );
+
+		$this->assertStringNotContainsString( 'now go live on this site', $this->notices_on( 'plugins' ) );
+	}
+
+	/**
 	 * Dismissed means dismissed: the condition is still true, and the notice
 	 * still does not come back.
 	 *

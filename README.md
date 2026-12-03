@@ -5,7 +5,7 @@ Middleware between your WordPress site and the AI web. The plugin:
 1. **Serves AI-optimized pages to AI bots and crawlers.** When GPTBot, ClaudeBot, PerplexityBot, ChatGPT-User and friends request a page, the plugin fetches the CiteCue-optimized version of that page from the [CiteCue app](https://github.com/henry-mosh/citecue_app) delivery API and serves it instead of the theme output. Human visitors always get your normal site, and any miss, timeout or CiteCue outage falls straight through to the normal page — the integration can never break your site.
 2. **Enriches your live pages' SEO metadata.** CiteCue's title, meta description, OpenGraph, canonical and JSON-LD tags are added to the `<head>` of the page a *human* sees, so Google and AI answer engines get them too — not only the crawlers served in (1). It fills gaps only: anything WordPress, your theme or your SEO plugin already printed is left exactly as it is.
 3. **Publishes your `llms.txt`** ([llmstxt.org](https://llmstxt.org) convention) at `https://your-site.com/llms.txt`, generated and kept current by CiteCue.
-4. **Accepts new content pushed by CiteCue** — content briefs, FAQ packs and other gap-filling pages that promote your brand where AI answers currently miss it — through a signed REST endpoint. Pushed content lands as a **draft** by default so nothing goes live without review.
+4. **Accepts new content pushed by CiteCue** — content briefs, FAQ packs and other gap-filling pages that promote your brand where AI answers currently miss it — through a signed REST endpoint. What is published in CiteCue goes live here, up to the **Maximum status** setting.
 
 ## How it works
 
@@ -161,7 +161,7 @@ Signatures are **single-use**: replaying a captured request is rejected with `40
 | `content` | string, required | Post body HTML (sanitized with `wp_kses_post`) |
 | `excerpt` | string | |
 | `slug` | string | |
-| `status` | `draft`\|`pending`\|`publish` | Capped by the "Maximum status" setting (default `draft`). With the cap at Published, the plugin tells CiteCue so at connect (`publish_live`) |
+| `status` | `draft`\|`pending`\|`publish` | Capped by the "Maximum status" setting (default `publish` since 1.5.1, which moves a stored `draft` once on upgrade: `Citecue_Settings::adopt_publish_default()`). Left out or unknown: a new post is a draft and an existing one keeps its own status, up to the cap (before 1.5.1 it got the cap). With the cap at Published, the plugin tells CiteCue so at connect (`publish_live`) |
 | `type` | `post`\|`page`\|`product` | Default from settings; `product` requires WooCommerce |
 | `categories` | string[] | Term names, created if missing (posts → `category`, products → `product_cat`) |
 | `tags` | string[] | Term names (posts → `post_tag`, products → `product_tag`) |
@@ -219,7 +219,7 @@ WP-Cron: citecue_report_drain
 With WooCommerce active:
 
 - **Store pages are protected.** The middleware never intercepts cart, checkout (including order-pay/order-received), account pages or any other WooCommerce endpoint, and skips `?add-to-cart=` links and `wc-ajax` calls. Product pages, the shop archive and category pages are served optimized like any other page — they are the highest-value AI-crawler targets.
-- **Products can be pushed.** `type: "product"` creates a draft simple product through WooCommerce's CRUD API (`title` → name, `content` → description, `excerpt` → short description, plus `sku`, `regular_price`, `product_cat`/`product_tag` terms). The same status cap applies.
+- **Products can be pushed.** `type: "product"` creates a simple product through WooCommerce's CRUD API (`title` → name, `content` → description, `excerpt` → short description, plus `sku`, `regular_price`, `product_cat`/`product_tag` terms). The same status cap applies.
 - **Existing products can be enriched.** When a push's `sku` matches an existing product not previously pushed, the plugin refuses with `409 citecue_sku_exists` unless `force: true` is sent — adopting a product deliberately requires an explicit opt-in because its description gets replaced. After adoption, updates flow by `external_id` like any other push.
 
 ## CiteCue API surface consumed

@@ -198,6 +198,7 @@ class Citecue_Admin {
 				. ' <a href="' . esc_url( $this->settings_url() ) . '">' . esc_html__( 'Open settings', 'citecue-ai-auto-fix' ) . '</a></p></div>';
 		}
 
+		$this->publish_default_notice();
 		$this->seo_head_reconnect_notice();
 
 		if ( ! isset( $_GET['citecue_msg'] ) || ! isset( $_GET['page'] ) || 'citecue' !== $_GET['page'] ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only feedback.
@@ -238,6 +239,34 @@ class Citecue_Admin {
 			. esc_html( $messages[ $code ][1] )
 			. ( $detail ? ' ' . esc_html( $detail ) : '' )
 			. '</p></div>';
+	}
+
+	/**
+	 * Says that the 1.5.1 upgrade moved Maximum status from Draft to Published,
+	 * and how to go back.
+	 *
+	 * The setting decides what becomes public on this site and the upgrade
+	 * changed it without asking, so the administrator hears it here rather than
+	 * from a page that is suddenly live.
+	 *
+	 * @return void
+	 */
+	private function publish_default_notice() {
+		if ( ! $this->plugin->settings->publish_default_was_raised() || $this->notice_is_dismissed( 'publish_default' ) ) {
+			return;
+		}
+		?>
+		<div class="notice notice-info">
+			<p>
+				<strong><?php esc_html_e( 'CiteCue:', 'citecue-ai-auto-fix' ); ?></strong>
+				<?php esc_html_e( 'pages published in CiteCue now go live on this site. Before this update they waited here as drafts. To keep that, set Maximum status to Draft.', 'citecue-ai-auto-fix' ); ?>
+			</p>
+			<p>
+				<a class="button" href="<?php echo esc_url( $this->settings_url() . '#citecue_ingest_status' ); ?>"><?php esc_html_e( 'Open settings', 'citecue-ai-auto-fix' ); ?></a>
+				<a href="<?php echo esc_url( $this->dismiss_url( 'publish_default' ) ); ?>"><?php esc_html_e( 'Dismiss permanently', 'citecue-ai-auto-fix' ); ?></a>
+			</p>
+		</div>
+		<?php
 	}
 
 	/**
@@ -368,7 +397,7 @@ class Citecue_Admin {
 		$notice = sanitize_key( wp_unslash( $_GET['citecue_dismiss'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- checked on the next line.
 		check_admin_referer( 'citecue_dismiss_' . $notice );
 
-		if ( 'seo_head_reconnect' !== $notice ) {
+		if ( ! in_array( $notice, array( 'seo_head_reconnect', 'publish_default' ), true ) ) {
 			return;
 		}
 
@@ -631,7 +660,7 @@ class Citecue_Admin {
 		$host     = (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST );
 		?>
 		<p style="max-width:720px;">
-			<?php esc_html_e( 'Serves CiteCue-optimized versions of your pages to AI bots and crawlers, adds CiteCue’s enriched metadata to your live pages, and can receive new brand-building content from CiteCue as draft posts.', 'citecue-ai-auto-fix' ); ?>
+			<?php esc_html_e( 'Serves CiteCue-optimized versions of your pages to AI bots and crawlers, adds CiteCue’s enriched metadata to your live pages, and can publish new brand-building content from CiteCue.', 'citecue-ai-auto-fix' ); ?>
 		</p>
 
 		<div class="card" style="max-width:720px;">
@@ -764,7 +793,7 @@ class Citecue_Admin {
 
 				<h2><?php esc_html_e( 'Content from CiteCue', 'citecue-ai-auto-fix' ); ?></h2>
 				<p class="description" style="max-width:720px;">
-					<?php esc_html_e( 'CiteCue can push new brand-building content (content briefs, FAQ packs, gap-filling pages) into this site through a signed endpoint. Pushed content is created as a draft by default so nothing goes live without review.', 'citecue-ai-auto-fix' ); ?>
+					<?php esc_html_e( 'CiteCue can push new brand-building content (content briefs, FAQ packs, gap-filling pages) into this site through a signed endpoint. What you publish in CiteCue goes live here, up to the Maximum status below.', 'citecue-ai-auto-fix' ); ?>
 				</p>
 				<table class="form-table" role="presentation">
 					<tr>
@@ -795,9 +824,9 @@ class Citecue_Admin {
 							<select id="citecue_ingest_status" name="<?php echo esc_attr( Citecue_Settings::OPTION ); ?>[ingest_post_status]">
 								<?php
 								$status_labels = array(
-									'draft'   => __( 'Draft (recommended — review before publishing)', 'citecue-ai-auto-fix' ),
+									'draft'   => __( 'Draft (you publish it in WordPress)', 'citecue-ai-auto-fix' ),
 									'pending' => __( 'Pending review', 'citecue-ai-auto-fix' ),
-									'publish' => __( 'Published (auto-publish)', 'citecue-ai-auto-fix' ),
+									'publish' => __( 'Published (recommended — goes live when you publish it in CiteCue)', 'citecue-ai-auto-fix' ),
 								);
 								foreach ( $status_labels as $value => $label ) :
 									?>

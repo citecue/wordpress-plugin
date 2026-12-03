@@ -169,7 +169,7 @@ final class Citecue_Plugin {
 	}
 
 	/**
-	 * Init: cron self-heal.
+	 * Init: the one-time move to the Published default, and cron self-heal.
 	 *
 	 * There is deliberately no load_plugin_textdomain() call. Since WordPress
 	 * 4.6 a plugin hosted on WordPress.org has its translations loaded for it,
@@ -179,6 +179,8 @@ final class Citecue_Plugin {
 	 * @return void
 	 */
 	public function on_init() {
+		$this->settings->adopt_publish_default();
+
 		if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
 			wp_schedule_event( time() + MINUTE_IN_SECONDS, 'daily', self::CRON_HOOK );
 		}
