@@ -39,6 +39,13 @@ class Citecue_Managed_Content {
 	private static $owner_locks = array();
 
 	/**
+	 * External-ID lock held by a legacy push.
+	 *
+	 * @var string|null
+	 */
+	private static $legacy_lock = null;
+
+	/**
 	 * Constructs the conditional writer.
 	 *
 	 * @param Citecue_Plugin $plugin Container.
@@ -103,9 +110,28 @@ class Citecue_Managed_Content {
 	 * @param string $external_id External ID.
 	 * @return string
 	 */
-	private static function lock_name( $external_id ) {
+	public static function lock_name( $external_id ) {
 		global $wpdb;
-		return 'cc_' . md5( $wpdb->prefix . ':' . $external_id );
+		return 'cc_' . md5( $wpdb->prefix . ':' . strtolower( $external_id ) );
+	}
+
+	/**
+	 * Whether the current request already owns the conditional write lock.
+	 *
+	 * @return bool
+	 */
+	public static function is_writing() {
+		return self::$writing;
+	}
+
+	/**
+	 * Records the legacy writer's already-held lock for its save hooks.
+	 *
+	 * @param string|null $lock Lock name, or null after release.
+	 * @return void
+	 */
+	public static function set_legacy_lock( $lock ) {
+		self::$legacy_lock = $lock;
 	}
 
 	/**
@@ -124,10 +150,12 @@ class Citecue_Managed_Content {
 			return;
 		}
 		$lock = self::lock_name( get_post_meta( $post_id, '_citecue_external_id', true ) );
-		if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
-			wp_die( esc_html__( 'This page is being published. Please retry the save.', 'citecue-ai-auto-fix' ) );
+		if ( self::$legacy_lock !== $lock ) {
+			if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
+				wp_die( esc_html__( 'This page is being published. Please retry the save.', 'citecue-ai-auto-fix' ) );
+			}
+			self::$owner_locks[ $post_id ] = $lock;
 		}
-		self::$owner_locks[ $post_id ] = $lock;
 		// Reread after acquiring the lock: an in-flight publish may have finished.
 		wp_cache_delete( $post_id, 'post_meta' );
 		$managed                    = get_post_meta( $post_id, '_citecue_managed', true );
@@ -210,6 +238,17 @@ class Citecue_Managed_Content {
 			return $this->error( 'transaction_failed', 503 );
 		}
 		try {
+			// Lock the settings row in shared mode. Admin updates require the
+			// exclusive row lock; independent publications can proceed together.
+			$authenticated_secret = (string) $this->plugin->settings->get( 'ingest_secret' );
+			$stored               = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LOCK IN SHARE MODE", Citecue_Settings::OPTION ) );
+			$current              = maybe_unserialize( $stored );
+			$current              = wp_parse_args( is_array( $current ) ? $current : array(), Citecue_Settings::defaults() );
+			if ( empty( $current['ingest_enabled'] ) || '' === $authenticated_secret || ! hash_equals( $authenticated_secret, (string) $current['ingest_secret'] ) ) {
+				$wpdb->query( 'ROLLBACK' );
+				return $this->error( 'ingest_disabled', 403 );
+			}
+			$this->plugin->settings->use_locked_values( $current );
 			$result = $this->apply( $params, $action );
 			if ( is_wp_error( $result ) ) {
 				$wpdb->query( 'ROLLBACK' );

@@ -71,6 +71,74 @@ class Test_Citecue_Managed_Content extends Citecue_Test_Case {
 		return rest_do_request( $request );
 	}
 
+	public function test_stale_settings_cache_cannot_publish_above_current_cap() {
+		$this->assertSame( 'publish', $this->plugin->settings->get( 'ingest_post_status' ) );
+		$stored                       = get_option( Citecue_Settings::OPTION );
+		$stored['ingest_post_status'] = 'draft';
+		update_option( Citecue_Settings::OPTION, $stored );
+		$response = $this->send();
+		$this->assertSame( 201, $response->get_status() );
+		$this->assertSame( 'draft', $response->get_data()['status'] );
+	}
+
+	public function test_stale_settings_cache_cannot_write_after_revocation() {
+		$this->assertTrue( (bool) $this->plugin->settings->get( 'ingest_enabled' ) );
+		$stored                   = get_option( Citecue_Settings::OPTION );
+		$stored['ingest_enabled'] = false;
+		update_option( Citecue_Settings::OPTION, $stored );
+		$this->assertSame( 403, $this->send()->get_status() );
+		$this->assertCount( 0, get_posts( array( 'post_type' => 'page' ) ) );
+	}
+
+	public function test_collation_equivalent_identifiers_share_an_advisory_lock() {
+		$this->assertSame( Citecue_Managed_Content::lock_name( 'OPTp_1' ), Citecue_Managed_Content::lock_name( 'optP_1' ) );
+	}
+
+	public function test_concurrent_case_variant_create_waits_for_same_database_lock() {
+		// phpcs:ignore WordPress.DB.RestrictedClasses.mysql__mysqli -- A second connection is required to exercise the advisory lock.
+		$other = new mysqli( DB_HOST, DB_USER, DB_PASSWORD, DB_NAME );
+		$lock  = Citecue_Managed_Content::lock_name( 'OPTP_1' );
+		$stmt  = $other->prepare( 'SELECT GET_LOCK(?, 1)' );
+		$stmt->bind_param( 's', $lock );
+		$stmt->execute();
+		$this->assertSame( 1, (int) $stmt->get_result()->fetch_row()[0] );
+		try {
+			$response = $this->send();
+			$this->assertSame( 503, $response->get_status() );
+			$this->assertCount( 0, get_posts( array( 'post_type' => 'page' ) ) );
+		} finally {
+			$stmt = $other->prepare( 'SELECT RELEASE_LOCK(?)' );
+			$stmt->bind_param( 's', $lock );
+			$stmt->execute();
+			$other->close();
+		}
+		$this->assertSame( 201, $this->send()->get_status() );
+	}
+
+	public function test_legacy_update_invalidates_ownership() {
+		$id        = $this->send()->get_data()['post_id'];
+		$body      = wp_json_encode(
+			array(
+				'external_id' => 'optp_1',
+				'type'        => 'page',
+				'title'       => 'Manual',
+				'content'     => 'Manual content',
+				'status'      => 'draft',
+			)
+		);
+		$timestamp = time() + ++$this->stamp;
+		$request   = new WP_REST_Request( 'POST', '/citecue/v1/content' );
+		$request->set_header( 'content-type', 'application/json' );
+		$request->set_header( 'x-citecue-timestamp', (string) $timestamp );
+		$request->set_header( 'x-citecue-signature', 'sha256=' . hash_hmac( 'sha256', $timestamp . '.' . $body, self::SECRET ) );
+		$request->set_body( $body );
+		$response = rest_do_request( $request );
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame( $id, $response->get_data()['post_id'] );
+		$this->assertSame( 'draft', get_post_status( $id ) );
+		$this->assertFalse( get_post_meta( $id, '_citecue_managed', true )['ownership_valid'] );
+	}
+
 	public function test_retry_returns_receipt_without_another_page_or_revision() {
 		$first = $this->send();
 		$this->assertSame( 201, $first->get_status() );

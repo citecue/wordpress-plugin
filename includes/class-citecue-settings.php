@@ -103,6 +103,16 @@ class Citecue_Settings {
 	}
 
 	/**
+	 * Use values read under the publication transaction's shared settings lock.
+	 *
+	 * @param array $values Current, default-merged settings.
+	 * @return void
+	 */
+	public function use_locked_values( array $values ) {
+		$this->values = $values;
+	}
+
+	/**
 	 * One setting value.
 	 *
 	 * @param string $key Setting key.

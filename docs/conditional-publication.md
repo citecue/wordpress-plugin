@@ -76,7 +76,11 @@ an editor preview, password-protected response or owner-edited copy. Consumers
 must verify this marker **and the intended article** at the canonical human
 permalink; a successful push or callback is not public-delivery evidence.
 
-The writer holds a per-site/external-ID MySQL advisory lock across the revision
+Conditional and legacy writers hold a shared per-site, case-normalized external-ID
+MySQL advisory lock across lookup and write. Conditional writers also read the
+current consent and Maximum status under a shared lock on the settings row;
+concurrent publications may share that lock while settings changes wait for the
+write to complete. The conditional writer holds its external-ID lock across the revision
 check and transaction. Ordinary WordPress saves take the same lock before their
 write and invalidate ownership first. InnoDB commits the page, ownership,
 operation binding and command receipt together. Direct SQL writes by third-party
