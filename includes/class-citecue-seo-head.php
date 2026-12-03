@@ -803,7 +803,14 @@ class Citecue_Seo_Head {
 			if ( '' === $content ) {
 				return null;
 			}
-			$html = '<meta data-citecue="' . esc_attr( strtolower( $key ) ) . '" '
+			// Keep proof only on the specific missing tag we actually inject.
+			$proof = '';
+			if ( isset( $attributes['data-citecue-operation'], $attributes['data-citecue-revision'] )
+				&& preg_match( '/^[A-Za-z0-9:_.-]{1,128}$/D', $attributes['data-citecue-operation'] )
+				&& preg_match( '/^[A-Za-z0-9:_.-]{1,128}$/D', $attributes['data-citecue-revision'] ) ) {
+				$proof = ' data-citecue-operation="' . esc_attr( $attributes['data-citecue-operation'] ) . '" data-citecue-revision="' . esc_attr( $attributes['data-citecue-revision'] ) . '"';
+			}
+			$html = '<meta data-citecue="' . esc_attr( strtolower( $key ) ) . '"' . $proof . ' '
 				. ( $is_property ? 'property' : 'name' ) . '="' . esc_attr( $key ) . '"'
 				. ' content="' . esc_attr( $content ) . '" />';
 			return array( 'meta:' . strtolower( $key ), $html );

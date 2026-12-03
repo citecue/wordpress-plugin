@@ -318,4 +318,10 @@ class Test_Citecue_Seo_Head_Merge extends Citecue_Test_Case {
 
 		$this->assertStringContainsString( 'citecue-test', $all );
 	}
+	/** A revision belongs to a managed tag; identical metadata supplied by the site takes precedence. */
+	public function test_only_injected_meta_retains_revision_proof() {
+		$tag = '<meta data-citecue="description" name="description" content="A" data-citecue-operation="draft1" data-citecue-revision="revision1">';
+		$this->assertStringContainsString( 'data-citecue-revision="revision1"', implode( '', Citecue_Seo_Head::merge( '', $tag ) ) );
+		$this->assertSame( array(), Citecue_Seo_Head::merge( '<meta name="description" content="A">', $tag ) );
+	}
 }
