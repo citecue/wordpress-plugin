@@ -415,11 +415,12 @@ class Citecue_Settings {
 		$seo_head = (bool) $this->get( 'seo_head_enabled' );
 
 		return array(
-			'woocommerce'       => class_exists( 'WooCommerce' ),
-			'seo_head'          => $seo_head,
-			'body_blocks'       => $seo_head,
-			'seo_head_baseline' => $seo_head,
-			'publish_live'      => 'publish' === (string) $this->get( 'ingest_post_status' ),
+			'content_revision_v2' => true,
+			'woocommerce'         => class_exists( 'WooCommerce' ),
+			'seo_head'            => $seo_head,
+			'body_blocks'         => $seo_head,
+			'seo_head_baseline'   => $seo_head,
+			'publish_live'        => 'publish' === (string) $this->get( 'ingest_post_status' ),
 		);
 	}
 

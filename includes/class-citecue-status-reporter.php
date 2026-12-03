@@ -632,6 +632,13 @@ class Citecue_Status_Reporter {
 		if ( 'deleted' !== $status ) {
 			$report['edited'] = self::content_edited( $post );
 		}
+		$managed = get_post_meta( $post->ID, '_citecue_managed', true );
+		if ( is_array( $managed ) ) {
+			$report['operation_id']     = $managed['operation_id'];
+			$report['command_id']       = $managed['command_id'];
+			$report['managed_revision'] = $managed['managed_revision'];
+			$report['ownership_valid']  = ! empty( $managed['ownership_valid'] );
+		}
 		$report['seq']         = $seq;
 		$report['observed_at'] = $this->now();
 

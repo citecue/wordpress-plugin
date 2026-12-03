@@ -68,6 +68,7 @@ class Citecue_Ingest {
 	 */
 	public function register() {
 		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
+		( new Citecue_Managed_Content( $this->plugin, $this ) )->register();
 		add_action( 'wp_head', array( $this, 'output_meta_description' ), 1 );
 	}
 
@@ -197,6 +198,10 @@ class Citecue_Ingest {
 		$params = $request->get_json_params();
 		if ( ! is_array( $params ) ) {
 			return new WP_Error( 'citecue_bad_json', __( 'Request body must be JSON.', 'citecue-ai-auto-fix' ), array( 'status' => 400 ) );
+		}
+
+		if ( array_intersect( array( 'operation_id', 'command_id', 'expected_revision', 'managed_revision', 'action' ), array_keys( $params ) ) ) {
+			return ( new Citecue_Managed_Content( $this->plugin, $this ) )->handle( $params );
 		}
 
 		$external_id = isset( $params['external_id'] ) ? $this->sanitize_external_id( $params['external_id'] ) : '';
