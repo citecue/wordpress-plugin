@@ -68,7 +68,9 @@ Errors distinguish:
 - 410 `citecue_publication_deleted`: an operation's previously bound page no
   longer exists (including an unrelated replacement under that external ID).
 - 410 `citecue_trashed`: a write targeted a trashed page.
-- 503 `citecue_publication_busy`: the destination lock could not be acquired.
+- 503 `citecue_publication_busy`: another writer holds the destination lock, or
+  the database offers no advisory lock (some clusters refuse `GET_LOCK`). An
+  ordinary push returns it only for the first reason.
 - 503 `citecue_transactional_storage_required`: a **write** found the
   post/options/meta tables not on InnoDB. The plugin refuses unsafe expanded
   writes. Observations never return it.
@@ -98,7 +100,9 @@ check and transaction; an observation holds that lock alone. A write rolled
 back after it began applying discards the object cache, because the cache may
 hold rows the rollback removed; a conflict decided on reads alone leaves it
 untouched. Ordinary WordPress saves take the same lock before their
-write and invalidate ownership first. InnoDB commits the page, ownership,
+write and invalidate ownership first. Where the database offers no advisory lock,
+conditional commands are refused, while ordinary pushes and WordPress saves go
+ahead without it and still invalidate ownership. InnoDB commits the page, ownership,
 operation binding and command receipt together. Direct SQL writes by third-party
 plugins are outside WordPress save hooks; source/status fingerprints conservatively
 reject changed data, but integrations must use WordPress APIs to attribute an

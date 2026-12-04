@@ -116,6 +116,27 @@ class Citecue_Managed_Content {
 	}
 
 	/**
+	 * Asks the database for a publication lock.
+	 *
+	 * "Someone else holds it" and "this database does not offer it" are different
+	 * answers. A strict Galera cluster, for one, refuses GET_LOCK on every call,
+	 * so a writer that read a refusal as busy would be locked out for good. Only
+	 * a conditional write may treat both as a reason to stop.
+	 *
+	 * @param string $lock    Lock name.
+	 * @param int    $timeout Seconds to wait for a holder to finish.
+	 * @return bool|null True when held, false when someone else holds it, null when the database does not offer the lock.
+	 */
+	public static function acquire_lock( $lock, $timeout ) {
+		global $wpdb;
+		// With WP_DEBUG_DISPLAY on, a refusal would be printed into the JSON reply.
+		$suppressed = $wpdb->suppress_errors( true );
+		$answer     = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock, $timeout ) );
+		$wpdb->suppress_errors( $suppressed );
+		return null === $answer ? null : '1' === (string) $answer;
+	}
+
+	/**
 	 * Whether the current request already owns the conditional write lock.
 	 *
 	 * @return bool
@@ -125,7 +146,8 @@ class Citecue_Managed_Content {
 	}
 
 	/**
-	 * Records the legacy writer's already-held lock for its save hooks.
+	 * Records the lock the legacy writer already asked for, so its save hooks
+	 * do not ask again.
 	 *
 	 * @param string|null $lock Lock name, or null after release.
 	 * @return void
@@ -141,7 +163,6 @@ class Citecue_Managed_Content {
 	 * @return void
 	 */
 	public function owner_write( $post_id ) {
-		global $wpdb;
 		if ( self::$writing || isset( self::$owner_locks[ $post_id ] ) ) {
 			return;
 		}
@@ -151,10 +172,13 @@ class Citecue_Managed_Content {
 		}
 		$lock = self::lock_name( get_post_meta( $post_id, '_citecue_external_id', true ) );
 		if ( self::$legacy_lock !== $lock ) {
-			if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
+			$held = self::acquire_lock( $lock, 10 );
+			if ( false === $held ) {
 				wp_die( esc_html__( 'This page is being published. Please retry the save.', 'citecue-ai-auto-fix' ) );
 			}
-			self::$owner_locks[ $post_id ] = $lock;
+			if ( $held ) {
+				self::$owner_locks[ $post_id ] = $lock;
+			}
 		}
 		// Reread after acquiring the lock: an in-flight publish may have finished.
 		wp_cache_delete( $post_id, 'post_meta' );
@@ -222,7 +246,7 @@ class Citecue_Managed_Content {
 			return $this->error( 'invalid_revision', 400 );
 		}
 		$lock = self::lock_name( $params['external_id'] );
-		if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 5)', $lock ) ) ) {
+		if ( true !== self::acquire_lock( $lock, 5 ) ) {
 			return $this->error( 'publication_busy', 503 );
 		}
 		if ( 'observe' === $action ) {

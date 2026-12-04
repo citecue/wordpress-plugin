@@ -209,7 +209,10 @@ class Citecue_Ingest {
 		if ( ! Citecue_Managed_Content::is_writing() ) {
 			global $wpdb;
 			$lock = Citecue_Managed_Content::lock_name( isset( $params['external_id'] ) ? $this->sanitize_external_id( $params['external_id'] ) : '' );
-			if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 5)', $lock ) ) ) {
+			$held = Citecue_Managed_Content::acquire_lock( $lock, 5 );
+			// Stop only for a publish in progress. Where the database offers no
+			// lock there is no conditional writer to wait for, so carry on.
+			if ( false === $held ) {
 				return new WP_Error( 'citecue_publication_busy', 'publication_busy', array( 'status' => 503 ) );
 			}
 			Citecue_Managed_Content::set_legacy_lock( $lock );
@@ -217,7 +220,9 @@ class Citecue_Ingest {
 				return $this->handle_legacy_content( $params );
 			} finally {
 				Citecue_Managed_Content::set_legacy_lock( null );
-				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+				if ( $held ) {
+					$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+				}
 			}
 		}
 		return $this->handle_legacy_content( $params );

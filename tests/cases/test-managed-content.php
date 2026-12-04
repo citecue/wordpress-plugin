@@ -115,15 +115,23 @@ class Test_Citecue_Managed_Content extends Citecue_Test_Case {
 		$this->assertSame( 201, $this->send()->get_status() );
 	}
 
-	public function test_legacy_update_invalidates_ownership() {
-		$id        = $this->send()->get_data()['post_id'];
+	/**
+	 * Sends an ordinary push: one that names no operation.
+	 *
+	 * @param array $changes Payload fields to override.
+	 * @return WP_REST_Response
+	 */
+	private function push_ordinary( array $changes = array() ) {
 		$body      = wp_json_encode(
-			array(
-				'external_id' => 'optp_1',
-				'type'        => 'page',
-				'title'       => 'Manual',
-				'content'     => 'Manual content',
-				'status'      => 'draft',
+			array_merge(
+				array(
+					'external_id' => 'optp_1',
+					'type'        => 'page',
+					'title'       => 'Manual',
+					'content'     => 'Manual content',
+					'status'      => 'draft',
+				),
+				$changes
 			)
 		);
 		$timestamp = time() + ++$this->stamp;
@@ -132,10 +140,156 @@ class Test_Citecue_Managed_Content extends Citecue_Test_Case {
 		$request->set_header( 'x-citecue-timestamp', (string) $timestamp );
 		$request->set_header( 'x-citecue-signature', 'sha256=' . hash_hmac( 'sha256', $timestamp . '.' . $body, self::SECRET ) );
 		$request->set_body( $body );
-		$response = rest_do_request( $request );
+		return rest_do_request( $request );
+	}
+
+	/**
+	 * Runs a callback on a database that does not offer advisory locks.
+	 *
+	 * @param string   $answer   SQL the database effectively answers GET_LOCK with.
+	 * @param callable $callback Work to do meanwhile.
+	 * @return array The callback's result, then every RELEASE_LOCK query it sent.
+	 */
+	private function without_advisory_locks( $answer, callable $callback ) {
+		$released = array();
+		$refuse   = static function ( $query ) use ( $answer, &$released ) {
+			if ( false !== strpos( $query, 'RELEASE_LOCK' ) ) {
+				$released[] = $query;
+			}
+			return false !== strpos( $query, 'GET_LOCK' ) ? $answer : $query;
+		};
+		add_filter( 'query', $refuse );
+		try {
+			$result = $callback();
+		} finally {
+			remove_filter( 'query', $refuse );
+		}
+		return array( $result, $released );
+	}
+
+	/**
+	 * How a database says it has no advisory lock to give: NULL, or an error,
+	 * as a strict Galera cluster does.
+	 *
+	 * @return array
+	 */
+	public function refused_lock_answers() {
+		return array(
+			'null'  => array( 'SELECT NULL' ),
+			'error' => array( 'SELECT citecue_no_such_lock_function()' ),
+		);
+	}
+
+	public function test_legacy_update_invalidates_ownership() {
+		$id       = $this->send()->get_data()['post_id'];
+		$response = $this->push_ordinary();
 		$this->assertSame( 200, $response->get_status() );
 		$this->assertSame( $id, $response->get_data()['post_id'] );
 		$this->assertSame( 'draft', get_post_status( $id ) );
+		$this->assertFalse( get_post_meta( $id, '_citecue_managed', true )['ownership_valid'] );
+	}
+
+	/**
+	 * Ordinary pushes worked without the lock before it existed, so a host whose
+	 * database cannot offer it must not lose them.
+	 *
+	 * @dataProvider refused_lock_answers
+	 *
+	 * @param string $answer How the database refuses.
+	 */
+	public function test_ordinary_push_works_where_the_database_has_no_advisory_locks( $answer ) {
+		// A refusal must not be printed into the JSON reply either.
+		$this->expectOutputString( '' );
+		list( $created, $released ) = $this->without_advisory_locks( $answer, array( $this, 'push_ordinary' ) );
+		$this->assertSame( 201, $created->get_status() );
+		$this->assertSame( array(), $released );
+
+		list( $updated ) = $this->without_advisory_locks(
+			$answer,
+			function () {
+				return $this->push_ordinary( array( 'title' => 'Manual, again' ) );
+			}
+		);
+		$this->assertSame( 200, $updated->get_status() );
+		$this->assertSame( $created->get_data()['post_id'], $updated->get_data()['post_id'] );
+		$this->assertSame( 'Manual, again', get_post( $updated->get_data()['post_id'] )->post_title );
+	}
+
+	/**
+	 * @dataProvider refused_lock_answers
+	 *
+	 * @param string $answer How the database refuses.
+	 */
+	public function test_ordinary_push_without_advisory_locks_still_revokes_ownership( $answer ) {
+		$id               = $this->send()->get_data()['post_id'];
+		list( $response ) = $this->without_advisory_locks( $answer, array( $this, 'push_ordinary' ) );
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertFalse( get_post_meta( $id, '_citecue_managed', true )['ownership_valid'] );
+	}
+
+	public function test_ordinary_push_waits_for_a_publish_that_holds_the_lock() {
+		// phpcs:ignore WordPress.DB.RestrictedClasses.mysql__mysqli -- A second connection is required to exercise the advisory lock.
+		$other = new mysqli( DB_HOST, DB_USER, DB_PASSWORD, DB_NAME );
+		$lock  = Citecue_Managed_Content::lock_name( 'optp_1' );
+		$stmt  = $other->prepare( 'SELECT GET_LOCK(?, 1)' );
+		$stmt->bind_param( 's', $lock );
+		$stmt->execute();
+		$this->assertSame( 1, (int) $stmt->get_result()->fetch_row()[0] );
+		try {
+			$response = $this->push_ordinary();
+			$this->assertSame( 503, $response->get_status() );
+			$this->assertSame( 'citecue_publication_busy', $response->get_data()['code'] );
+			$pages = get_posts(
+				array(
+					'post_type'   => 'page',
+					'post_status' => 'any',
+				)
+			);
+			$this->assertCount( 0, $pages );
+		} finally {
+			$other->close();
+		}
+	}
+
+	/**
+	 * A conditional write is only safe under the lock, so it stays refused.
+	 *
+	 * @dataProvider refused_lock_answers
+	 *
+	 * @param string $answer How the database refuses.
+	 */
+	public function test_conditional_write_still_requires_an_advisory_lock( $answer ) {
+		$this->expectOutputString( '' );
+		list( $response ) = $this->without_advisory_locks( $answer, array( $this, 'send' ) );
+		$this->assertSame( 503, $response->get_status() );
+		$this->assertCount( 0, get_posts( array( 'post_type' => 'page' ) ) );
+	}
+
+	/**
+	 * The owner must be able to save their own page, and the save must still
+	 * take it back from CiteCue.
+	 *
+	 * @dataProvider refused_lock_answers
+	 *
+	 * @param string $answer How the database refuses.
+	 */
+	public function test_owner_can_save_where_the_database_has_no_advisory_locks( $answer ) {
+		$this->expectOutputString( '' );
+		$id                       = $this->send()->get_data()['post_id'];
+		list( $saved, $released ) = $this->without_advisory_locks(
+			$answer,
+			static function () use ( $id ) {
+				return wp_update_post(
+					array(
+						'ID'         => $id,
+						'post_title' => 'Mine now',
+					)
+				);
+			}
+		);
+		$this->assertSame( $id, $saved );
+		$this->assertSame( array(), $released );
+		$this->assertSame( 'Mine now', get_post( $id )->post_title );
 		$this->assertFalse( get_post_meta( $id, '_citecue_managed', true )['ownership_valid'] );
 	}
 
