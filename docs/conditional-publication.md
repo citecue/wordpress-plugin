@@ -46,21 +46,34 @@ options retained for safe replay, including after deletion of the page.
 the observation's `command_id`, `managed_revision` and `ownership_valid`.
 Writes return those fields plus `created`/`updated`. An owner-edited page returns
 its current status with `ownership_valid: false`; a trashed page is observable
-as `status: "trash"`. Status callbacks add the original operation, last applied
+as `status: "trash"`. An observation opens no transaction and takes no row
+locks, so polling one never blocks an editor's save. Status callbacks add the original operation, last applied
 command, managed revision and ownership validity to the existing report.
 
 Errors distinguish:
 
+- 400 `citecue_invalid_operation`: an identity token is missing or malformed,
+  the action is not one of `upsert`/`undo`/`observe`, or `force` was sent.
+- 400 `citecue_invalid_revision`: a write without a well-formed
+  `managed_revision` and `expected_revision` pair.
+- 400 `citecue_page_required`: an upsert whose `type` is not `page`.
 - 404 `citecue_publication_absent`: external ID has never been bound here.
 - 409 `citecue_operation_conflict`: another operation owns the external ID, or
   this operation was already bound to another external ID.
+- 409 `citecue_command_conflict`: a command ID was reused with a changed
+  payload.
+- 409 `citecue_external_id_conflict`: more than one page here carries that
+  external ID, so no single destination can be identified.
+- 409 `citecue_revision_conflict`: stale revision or owner save.
 - 410 `citecue_publication_deleted`: an operation's previously bound page no
   longer exists (including an unrelated replacement under that external ID).
-- 409 `citecue_revision_conflict`: stale revision or owner save.
 - 410 `citecue_trashed`: a write targeted a trashed page.
 - 503 `citecue_publication_busy`: the destination lock could not be acquired.
-- 503 `citecue_transactional_storage_required`: post/options/meta tables are
-  not InnoDB. The plugin refuses unsafe expanded writes.
+- 503 `citecue_transactional_storage_required`: a **write** found the
+  post/options/meta tables not on InnoDB. The plugin refuses unsafe expanded
+  writes. Observations never return it.
+- 503 `citecue_transaction_failed`: the database refused to begin or commit the
+  write. Nothing was applied; the same command can be retried.
 
 `POST /wp-json/citecue/v1/capabilities` uses the same fresh HMAC and enabled-ingest
 permission check. It returns current flat boolean capabilities, including
@@ -81,7 +94,10 @@ MySQL advisory lock across lookup and write. Conditional writers also read the
 current consent and Maximum status under a shared lock on the settings row;
 concurrent publications may share that lock while settings changes wait for the
 write to complete. The conditional writer holds its external-ID lock across the revision
-check and transaction. Ordinary WordPress saves take the same lock before their
+check and transaction; an observation holds that lock alone. A write rolled
+back after it began applying discards the object cache, because the cache may
+hold rows the rollback removed; a conflict decided on reads alone leaves it
+untouched. Ordinary WordPress saves take the same lock before their
 write and invalidate ownership first. InnoDB commits the page, ownership,
 operation binding and command receipt together. Direct SQL writes by third-party
 plugins are outside WordPress save hooks; source/status fingerprints conservatively

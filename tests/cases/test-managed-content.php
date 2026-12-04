@@ -353,4 +353,81 @@ class Test_Citecue_Managed_Content extends Citecue_Test_Case {
 		$this->plugin->settings->update( array( 'ingest_enabled' => false ) );
 		$this->assertSame( 403, $this->send( array(), '/capabilities' )->get_status() );
 	}
+
+	/**
+	 * A rolled-back read is not a reason to empty the whole object cache.
+	 * Conflicts are ordinary protocol outcomes — a lost reply, a stale
+	 * revision — and on a site with a persistent cache a flush per retry is a
+	 * site-wide cost paid for nothing.
+	 *
+	 * @return void
+	 */
+	public function test_read_only_conflict_leaves_the_object_cache_alone() {
+		$this->send();
+		wp_cache_set( 'probe', 'kept', 'citecue_probe' );
+
+		$this->assertSame( 'citecue_operation_conflict', $this->send( array( 'operation_id' => 'other' ) )->get_data()['code'] );
+
+		$this->assertSame( 'kept', wp_cache_get( 'probe', 'citecue_probe' ) );
+	}
+
+	/**
+	 * An observation writes nothing, so it neither opens a transaction nor
+	 * takes the row locks a write needs. A read that blocks an editor's save,
+	 * or that a storage-engine check can refuse, is a write in all but name.
+	 *
+	 * @return void
+	 */
+	public function test_observation_neither_opens_a_transaction_nor_locks_rows() {
+		$post_id = $this->send()->get_data()['post_id'];
+		$queries = array();
+		$spy     = static function ( $query ) use ( &$queries ) {
+			$queries[] = $query;
+			return $query;
+		};
+
+		add_filter( 'query', $spy );
+		try {
+			$observed = $this->send(
+				array(
+					'action'     => 'observe',
+					'command_id' => 'observe_1',
+				)
+			);
+		} finally {
+			remove_filter( 'query', $spy );
+		}
+
+		$this->assertSame( 200, $observed->get_status() );
+		$this->assertSame( $post_id, $observed->get_data()['post_id'] );
+		$sql = implode( "\n", $queries );
+		$this->assertStringNotContainsString( 'START TRANSACTION', $sql );
+		$this->assertStringNotContainsString( 'SAVEPOINT citecue_test_command', $sql );
+		$this->assertStringNotContainsString( 'FOR UPDATE', $sql );
+		$this->assertStringNotContainsString( 'LOCK IN SHARE MODE', $sql );
+		$this->assertStringNotContainsString( 'information_schema', $sql );
+	}
+
+	/**
+	 * Dropping the transaction must not drop the consent re-read: a revoked
+	 * content push cannot be observed through a stale settings cache.
+	 *
+	 * @return void
+	 */
+	public function test_observation_still_honours_consent_revoked_behind_a_stale_cache() {
+		$this->send();
+		$stored                   = get_option( Citecue_Settings::OPTION );
+		$stored['ingest_enabled'] = false;
+		update_option( Citecue_Settings::OPTION, $stored );
+
+		$this->assertSame(
+			403,
+			$this->send(
+				array(
+					'action'     => 'observe',
+					'command_id' => 'observe_1',
+				)
+			)->get_status()
+		);
+	}
 }

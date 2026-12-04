@@ -225,6 +225,22 @@ class Citecue_Managed_Content {
 		if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 5)', $lock ) ) ) {
 			return $this->error( 'publication_busy', 503 );
 		}
+		if ( 'observe' === $action ) {
+			// An observation writes nothing, so it needs neither a transaction
+			// nor the row locks a write takes, and nothing about it can be
+			// rolled back. It still reads consent from the row rather than the
+			// cache, so a revoked push cannot be observed through a stale one.
+			try {
+				$current = $this->settings_row( $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", Citecue_Settings::OPTION ) ) );
+				if ( ! $this->consented( $current ) ) {
+					return $this->error( 'ingest_disabled', 403 );
+				}
+				$this->plugin->settings->use_locked_values( $current );
+				return $this->apply( $params, $action );
+			} finally {
+				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+			}
+		}
 		// Fail closed if tables cannot roll back a post and its command receipt.
 		foreach ( array( $wpdb->posts, $wpdb->postmeta, $wpdb->options ) as $table ) {
 			$engine = $wpdb->get_var( $wpdb->prepare( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', $table ) );
@@ -240,11 +256,8 @@ class Citecue_Managed_Content {
 		try {
 			// Lock the settings row in shared mode. Admin updates require the
 			// exclusive row lock; independent publications can proceed together.
-			$authenticated_secret = (string) $this->plugin->settings->get( 'ingest_secret' );
-			$stored               = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LOCK IN SHARE MODE", Citecue_Settings::OPTION ) );
-			$current              = maybe_unserialize( $stored );
-			$current              = wp_parse_args( is_array( $current ) ? $current : array(), Citecue_Settings::defaults() );
-			if ( empty( $current['ingest_enabled'] ) || '' === $authenticated_secret || ! hash_equals( $authenticated_secret, (string) $current['ingest_secret'] ) ) {
+			$current = $this->settings_row( $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LOCK IN SHARE MODE", Citecue_Settings::OPTION ) ) );
+			if ( ! $this->consented( $current ) ) {
 				$wpdb->query( 'ROLLBACK' );
 				return $this->error( 'ingest_disabled', 403 );
 			}
@@ -252,18 +265,18 @@ class Citecue_Managed_Content {
 			$result = $this->apply( $params, $action );
 			if ( is_wp_error( $result ) ) {
 				$wpdb->query( 'ROLLBACK' );
-				wp_cache_flush();
+				$this->discard_rolled_back_cache();
 			} else {
 				if ( false === $wpdb->query( 'COMMIT' ) ) {
 					$wpdb->query( 'ROLLBACK' );
-					wp_cache_flush();
+					$this->discard_rolled_back_cache();
 					return $this->error( 'transaction_failed', 503 );
 				}
 			}
 			return $result;
 		} catch ( Throwable $error ) {
 			$wpdb->query( 'ROLLBACK' );
-			wp_cache_flush();
+			$this->discard_rolled_back_cache();
 			throw $error;
 		} finally {
 			self::$writing = false;
@@ -272,7 +285,46 @@ class Citecue_Managed_Content {
 	}
 
 	/**
-	 * Applies a command while holding its external-ID lock and transaction.
+	 * Reads the stored settings row the way the plugin would, defaults merged.
+	 *
+	 * @param string|null $stored Raw option_value, straight from the row.
+	 * @return array
+	 */
+	private function settings_row( $stored ) {
+		$current = maybe_unserialize( $stored );
+		return wp_parse_args( is_array( $current ) ? $current : array(), Citecue_Settings::defaults() );
+	}
+
+	/**
+	 * Whether the credential this request authenticated with still carries
+	 * content-push consent in the stored row. Read before the locked values
+	 * replace the plugin's own, so the comparison is against what signed.
+	 *
+	 * @param array $current Settings read from the row.
+	 * @return bool
+	 */
+	private function consented( array $current ) {
+		$authenticated_secret = (string) $this->plugin->settings->get( 'ingest_secret' );
+		return ! empty( $current['ingest_enabled'] ) && '' !== $authenticated_secret && hash_equals( $authenticated_secret, (string) $current['ingest_secret'] );
+	}
+
+	/**
+	 * Drops caches a rolled-back command may have filled with rows that no
+	 * longer exist. Only a command that began writing can have done so: an
+	 * ordinary conflict is a pure read, and flushing a persistent object cache
+	 * for one would charge the whole site for every retry.
+	 *
+	 * @return void
+	 */
+	private function discard_rolled_back_cache() {
+		if ( self::$writing ) {
+			wp_cache_flush();
+		}
+	}
+
+	/**
+	 * Applies a command while holding its external-ID lock, and the
+	 * transaction a write adds. An observation holds only the lock.
 	 *
 	 * @param array  $params Signed fields.
 	 * @param string $action Command action.
@@ -302,7 +354,9 @@ class Citecue_Managed_Content {
 			return $this->error( 'publication_deleted', 410 );
 		}
 		if ( $post_id ) {
-			$wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE ID = %d FOR UPDATE", $post_id ) );
+			if ( 'observe' !== $action ) {
+				$wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE ID = %d FOR UPDATE", $post_id ) );
+			}
 			clean_post_cache( $post_id );
 			$managed = get_post_meta( $post_id, '_citecue_managed', true );
 			if ( ! is_array( $managed ) || $managed['operation_id'] !== $params['operation_id'] || 'page' !== get_post_type( $post_id ) ) {
