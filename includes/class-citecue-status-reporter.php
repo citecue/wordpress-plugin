@@ -637,7 +637,7 @@ class Citecue_Status_Reporter {
 			$report['operation_id']     = $managed['operation_id'];
 			$report['command_id']       = $managed['command_id'];
 			$report['managed_revision'] = $managed['managed_revision'];
-			$report['ownership_valid']  = ! empty( $managed['ownership_valid'] );
+			$report['ownership_valid']  = Citecue_Managed_Content::owns( $post, $managed );
 		}
 		$report['seq']         = $seq;
 		$report['observed_at'] = $this->now();

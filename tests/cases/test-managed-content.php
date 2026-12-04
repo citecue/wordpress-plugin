@@ -584,4 +584,172 @@ class Test_Citecue_Managed_Content extends Citecue_Test_Case {
 			)->get_status()
 		);
 	}
+
+	/**
+	 * Two pages must not be created for one operation, so its commands queue
+	 * behind each other whatever external ID they name.
+	 */
+	public function test_write_waits_for_another_command_of_the_same_operation() {
+		// phpcs:ignore WordPress.DB.RestrictedClasses.mysql__mysqli -- A second connection is required to exercise the advisory lock.
+		$other = new mysqli( DB_HOST, DB_USER, DB_PASSWORD, DB_NAME );
+		$lock  = Citecue_Managed_Content::operation_lock_name( 'draft_1' );
+		$stmt  = $other->prepare( 'SELECT GET_LOCK(?, 1)' );
+		$stmt->bind_param( 's', $lock );
+		$stmt->execute();
+		$this->assertSame( 1, (int) $stmt->get_result()->fetch_row()[0] );
+		try {
+			$this->assertSame( 'citecue_publication_busy', $this->send()->get_data()['code'] );
+			$this->assertSame( 201, $this->send( array( 'operation_id' => 'draft_2' ) )->get_status() );
+		} finally {
+			$other->close();
+		}
+	}
+
+	/** A binding another request just committed wins over a cache that says there is none. */
+	public function test_stale_options_cache_cannot_replace_an_operation_binding() {
+		global $wpdb;
+		$key = 'citecue_operation_' . hash( 'sha256', 'draft_1' );
+		$this->assertFalse( get_option( $key ) );
+		$stored = maybe_serialize(
+			array(
+				'external_id' => 'optp_other',
+				'post_id'     => 999999,
+			)
+		);
+		$wpdb->insert(
+			$wpdb->options,
+			array(
+				'option_name'  => $key,
+				'option_value' => $stored,
+				'autoload'     => 'no',
+			)
+		);
+
+		$this->assertSame( 'citecue_operation_conflict', $this->send()->get_data()['code'] );
+		$this->assertSame( $stored, $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $key ) ) );
+	}
+
+	/**
+	 * With a persistent object cache, other requests read what this one caches.
+	 * Nothing uncommitted may be there, and an old copy another request cached
+	 * before the commit must not outlive it.
+	 */
+	public function test_shared_cache_never_holds_uncommitted_or_outdated_state() {
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'pending' ) );
+		$id = $this->send()->get_data()['post_id'];
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'publish' ) );
+		$old_post  = clone get_post( $id );
+		$old_meta  = get_post_meta( $id );
+		$at_commit = null;
+		$spy       = static function ( $query ) use ( $id, $old_post, $old_meta, &$at_commit ) {
+			if ( 'COMMIT' === $query ) {
+				$at_commit = array( wp_cache_get( $id, 'posts' ), wp_cache_get( $id, 'post_meta' ) );
+				wp_cache_set( $id, $old_post, 'posts' );
+				wp_cache_set( $id, $old_meta, 'post_meta' );
+			}
+			return $query;
+		};
+		add_filter( 'query', $spy, 5 );
+		try {
+			$promoted = $this->send(
+				array(
+					'command_id'        => 'promote_1',
+					'expected_revision' => 'rev_1',
+					'managed_revision'  => 'rev_2',
+				)
+			);
+		} finally {
+			remove_filter( 'query', $spy, 5 );
+		}
+		$this->assertSame( 200, $promoted->get_status() );
+		$this->assertSame( array( false, false ), $at_commit );
+		$this->assertSame( 'publish', get_post_status( $id ) );
+		$this->assertSame( 'rev_2', get_post_meta( $id, '_citecue_managed', true )['managed_revision'] );
+		$this->assertFalse( wp_suspend_cache_addition() );
+	}
+
+	/** Page caches purge on this hook, and an observation changes nothing. */
+	public function test_observation_does_not_purge_page_caches() {
+		$this->send();
+		$before   = did_action( 'clean_post_cache' );
+		$observed = $this->send(
+			array(
+				'action'     => 'observe',
+				'command_id' => 'observe_1',
+			)
+		);
+		$this->assertTrue( $observed->get_data()['ownership_valid'] );
+		$this->assertSame( $before, did_action( 'clean_post_cache' ) );
+	}
+
+	public function test_unsaved_ownership_record_rolls_the_command_back() {
+		$refuse = static function ( $check, $post_id, $key ) {
+			return '_citecue_managed' === $key ? false : $check;
+		};
+		add_filter( 'update_post_metadata', $refuse, 10, 3 );
+		$refused = $this->send();
+		remove_filter( 'update_post_metadata', $refuse, 10 );
+
+		$this->assertSame( 503, $refused->get_status() );
+		$this->assertSame( 'citecue_transaction_failed', $refused->get_data()['code'] );
+		$this->assertCount( 0, get_posts( array( 'post_type' => 'page' ) ) );
+		$this->assertSame( 201, $this->send()->get_status() );
+	}
+
+	/** Core's wp_publish_post() writes the row without the hook that revokes ownership. */
+	public function test_report_agrees_with_observation_when_a_status_change_skips_the_save_hooks() {
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'draft' ) );
+		$id = $this->send()->get_data()['post_id'];
+		$this->assertTrue( $this->plugin->reporter->build( $id )['ownership_valid'] );
+		wp_publish_post( $id );
+		$observed = $this->send(
+			array(
+				'action'     => 'observe',
+				'command_id' => 'observe_1',
+			)
+		);
+		$this->assertFalse( $observed->get_data()['ownership_valid'] );
+		$this->assertFalse( $this->plugin->reporter->build( $id )['ownership_valid'] );
+	}
+
+	/**
+	 * @dataProvider malformed_commands
+	 *
+	 * @param array $fields Fields the contract does not allow.
+	 */
+	public function test_present_force_and_null_action_are_refused( array $fields ) {
+		$response = $this->send( $fields );
+		$this->assertSame( 400, $response->get_status() );
+		$this->assertSame( 'citecue_invalid_operation', $response->get_data()['code'] );
+	}
+
+	/**
+	 * Fields that are present but carry an empty value.
+	 *
+	 * @return array
+	 */
+	public function malformed_commands() {
+		return array(
+			'force false' => array( array( 'force' => false ) ),
+			'force null'  => array( array( 'force' => null ) ),
+			'action null' => array( array( 'action' => null ) ),
+		);
+	}
+
+	/** Block themes render the page through a template, not a theme loop. */
+	public function test_marker_is_rendered_by_a_block_template() {
+		$id = $this->send()->get_data()['post_id'];
+		$this->go_to( get_permalink( $id ) );
+		$this->assertFalse( in_the_loop() );
+		// phpcs:disable WordPress.WP.GlobalVariablesOverride.Prohibited -- What WordPress sets before it renders a block template.
+		$GLOBALS['_wp_current_template_id']      = get_stylesheet() . '//page';
+		$GLOBALS['_wp_current_template_content'] = '<!-- wp:post-content /-->';
+		// phpcs:enable WordPress.WP.GlobalVariablesOverride.Prohibited
+		try {
+			$html = get_the_block_template_html();
+		} finally {
+			unset( $GLOBALS['_wp_current_template_id'], $GLOBALS['_wp_current_template_content'] );
+		}
+		$this->assertStringContainsString( '<!-- citecue-publication:draft_1:rev_1:' . $id . ' -->', $html );
+	}
 }

@@ -75,7 +75,8 @@ Errors distinguish:
   post/options/meta tables not on InnoDB. The plugin refuses unsafe expanded
   writes. Observations never return it.
 - 503 `citecue_transaction_failed`: the database refused to begin or commit the
-  write. Nothing was applied; the same command can be retried.
+  write, or the page's ownership record could not be stored. Nothing was applied;
+  the same command can be retried.
 
 `POST /wp-json/citecue/v1/capabilities` uses the same fresh HMAC and enabled-ingest
 permission check. It returns current flat boolean capabilities, including
@@ -95,8 +96,11 @@ Conditional and legacy writers hold a shared per-site, case-normalized external-
 MySQL advisory lock across lookup and write. Conditional writers also read the
 current consent and Maximum status under a shared lock on the settings row;
 concurrent publications may share that lock while settings changes wait for the
-write to complete. The conditional writer holds its external-ID lock across the revision
-check and transaction; an observation holds that lock alone. A write rolled
+write to complete. The conditional writer first takes a lock on its operation ID, so one
+operation cannot create two pages, and holds both locks across the revision
+check and transaction; an observation holds the external-ID lock alone. Page and
+metadata reads inside the transaction are not added to the object cache, and the
+page's caches are purged again after the commit. A write rolled
 back after it began applying discards the object cache, because the cache may
 hold rows the rollback removed; a conflict decided on reads alone leaves it
 untouched. Ordinary WordPress saves take the same lock before their

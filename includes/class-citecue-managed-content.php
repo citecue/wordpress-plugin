@@ -116,6 +116,18 @@ class Citecue_Managed_Content {
 	}
 
 	/**
+	 * Names the lock that queues every write of one operation, whatever external
+	 * ID it names. Operation IDs are case-sensitive, unlike external IDs.
+	 *
+	 * @param string $operation_id Operation ID.
+	 * @return string
+	 */
+	public static function operation_lock_name( $operation_id ) {
+		global $wpdb;
+		return 'cc_op_' . md5( $wpdb->prefix . ':' . $operation_id );
+	}
+
+	/**
 	 * Asks the database for a publication lock.
 	 *
 	 * "Someone else holds it" and "this database does not offer it" are different
@@ -238,16 +250,25 @@ class Citecue_Managed_Content {
 				return $this->error( 'invalid_operation', 400 );
 			}
 		}
-		$action = isset( $params['action'] ) ? $params['action'] : 'upsert';
-		if ( ! in_array( $action, array( 'upsert', 'undo', 'observe' ), true ) || ! empty( $params['force'] ) ) {
+		$action = array_key_exists( 'action', $params ) ? $params['action'] : 'upsert';
+		if ( ! in_array( $action, array( 'upsert', 'undo', 'observe' ), true ) || array_key_exists( 'force', $params ) ) {
 			return $this->error( 'invalid_operation', 400 );
 		}
 		if ( 'observe' !== $action && ( ! isset( $params['managed_revision'] ) || ! $this->token( $params['managed_revision'] ) || ! array_key_exists( 'expected_revision', $params ) || ( null !== $params['expected_revision'] && ! $this->token( $params['expected_revision'] ) ) ) ) {
 			return $this->error( 'invalid_revision', 400 );
 		}
-		$lock = self::lock_name( $params['external_id'] );
-		if ( true !== self::acquire_lock( $lock, 5 ) ) {
-			return $this->error( 'publication_busy', 503 );
+		// The operation first, then the page: always in this order, so two
+		// commands cannot each hold the lock the other wants. It also leaves the
+		// page locked on MySQL before 5.7, where a second lock replaces the first.
+		$locks = array( self::lock_name( $params['external_id'] ) );
+		if ( 'observe' !== $action ) {
+			array_unshift( $locks, self::operation_lock_name( $params['operation_id'] ) );
+		}
+		foreach ( $locks as $index => $lock ) {
+			if ( true !== self::acquire_lock( $lock, 5 ) ) {
+				$this->release_locks( array_slice( $locks, 0, $index ) );
+				return $this->error( 'publication_busy', 503 );
+			}
 		}
 		if ( 'observe' === $action ) {
 			// An observation writes nothing, so it needs neither a transaction
@@ -262,21 +283,25 @@ class Citecue_Managed_Content {
 				$this->plugin->settings->use_locked_values( $current );
 				return $this->apply( $params, $action );
 			} finally {
-				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+				$this->release_locks( $locks );
 			}
 		}
 		// Fail closed if tables cannot roll back a post and its command receipt.
 		foreach ( array( $wpdb->posts, $wpdb->postmeta, $wpdb->options ) as $table ) {
 			$engine = $wpdb->get_var( $wpdb->prepare( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', $table ) );
 			if ( 'InnoDB' !== $engine ) {
-				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+				$this->release_locks( $locks );
 				return $this->error( 'transactional_storage_required', 503 );
 			}
 		}
 		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
-			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+			$this->release_locks( $locks );
 			return $this->error( 'transaction_failed', 503 );
 		}
+		// Other requests read a persistent object cache while this transaction is
+		// open, so what it reads back must not be added there before the commit.
+		$was_suspended = wp_suspend_cache_addition();
+		wp_suspend_cache_addition( true );
 		try {
 			// Lock the settings row in shared mode. Admin updates require the
 			// exclusive row lock; independent publications can proceed together.
@@ -296,6 +321,11 @@ class Citecue_Managed_Content {
 					$this->discard_rolled_back_cache();
 					return $this->error( 'transaction_failed', 503 );
 				}
+				if ( self::$writing ) {
+					// Another request may have cached the old page, or a page
+					// cache rendered it, since the write purged them.
+					clean_post_cache( $result->get_data()['post_id'] );
+				}
 			}
 			return $result;
 		} catch ( Throwable $error ) {
@@ -304,8 +334,65 @@ class Citecue_Managed_Content {
 			throw $error;
 		} finally {
 			self::$writing = false;
+			wp_suspend_cache_addition( $was_suspended );
+			$this->release_locks( $locks );
+		}
+	}
+
+	/**
+	 * Releases advisory locks this request holds.
+	 *
+	 * @param string[] $locks Lock names.
+	 * @return void
+	 */
+	private function release_locks( array $locks ) {
+		global $wpdb;
+		foreach ( $locks as $lock ) {
 			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
 		}
+	}
+
+	/**
+	 * Reads a receipt or binding from its row. The options cache can be older
+	 * than the lock this command waited for.
+	 *
+	 * @param string $key Option name.
+	 * @return mixed Null when there is none.
+	 */
+	private function record( $key ) {
+		global $wpdb;
+		return maybe_unserialize( $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $key ) ) );
+	}
+
+	/**
+	 * Stores a record that must not exist yet. Not add_option(): it trusts the
+	 * options cache, then overwrites a row it did not expect.
+	 *
+	 * @param string $key   Option name.
+	 * @param mixed  $value Value.
+	 * @return bool False when the record already exists or could not be stored.
+	 */
+	private function claim( $key, $value ) {
+		global $wpdb;
+		return 1 === $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $key, maybe_serialize( $value ) ) );
+	}
+
+	/**
+	 * Reads a post from its row and forgets the cached copy and its meta. Not
+	 * clean_post_cache(): page caches purge on the hook it fires.
+	 *
+	 * @param int  $post_id Post ID.
+	 * @param bool $lock    Whether to lock the row for the open transaction.
+	 * @return WP_Post|null Null when it is gone.
+	 */
+	private function fresh_post( $post_id, $lock = false ) {
+		global $wpdb;
+		$row = $lock
+			? $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$wpdb->posts} WHERE ID = %d FOR UPDATE", $post_id ) )
+			: $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$wpdb->posts} WHERE ID = %d", $post_id ) );
+		wp_cache_delete( $post_id, 'posts' );
+		wp_cache_delete( $post_id, 'post_meta' );
+		return $row ? new WP_Post( sanitize_post( $row, 'raw' ) ) : null;
 	}
 
 	/**
@@ -359,12 +446,12 @@ class Citecue_Managed_Content {
 		$receipt_key = 'citecue_command_' . hash( 'sha256', wp_json_encode( array( $params['operation_id'], $params['command_id'] ) ) );
 		ksort( $params );
 		$fingerprint = hash( 'sha256', wp_json_encode( $params ) );
-		$receipt     = get_option( $receipt_key );
-		if ( 'observe' !== $action && is_array( $receipt ) ) {
+		$receipt     = 'observe' === $action ? null : $this->record( $receipt_key );
+		if ( is_array( $receipt ) ) {
 			return $receipt['fingerprint'] === $fingerprint ? new WP_REST_Response( $receipt['data'], $receipt['status'] ) : $this->error( 'command_conflict' );
 		}
 		$binding_key = 'citecue_operation_' . hash( 'sha256', $params['operation_id'] );
-		$binding     = get_option( $binding_key );
+		$binding     = $this->record( $binding_key );
 		if ( is_array( $binding ) && $binding['external_id'] !== $params['external_id'] ) {
 			return $this->error( 'operation_conflict' );
 		}
@@ -378,22 +465,19 @@ class Citecue_Managed_Content {
 			return $this->error( 'publication_deleted', 410 );
 		}
 		if ( $post_id ) {
-			if ( 'observe' !== $action ) {
-				$wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE ID = %d FOR UPDATE", $post_id ) );
-			}
-			clean_post_cache( $post_id );
+			$post    = $this->fresh_post( $post_id, 'observe' !== $action );
 			$managed = get_post_meta( $post_id, '_citecue_managed', true );
-			if ( ! is_array( $managed ) || $managed['operation_id'] !== $params['operation_id'] || 'page' !== get_post_type( $post_id ) ) {
+			if ( ! $post || ! is_array( $managed ) || $managed['operation_id'] !== $params['operation_id'] || 'page' !== $post->post_type ) {
 				return $this->error( 'operation_conflict' );
 			}
 		}
 		if ( 'observe' === $action ) {
-			return $post_id ? rest_ensure_response( $this->observation( $post_id, $params, $managed ) ) : $this->error( 'publication_absent', 404 );
+			return $post_id ? rest_ensure_response( $this->observation( $post, $params, $managed ) ) : $this->error( 'publication_absent', 404 );
 		}
-		if ( $post_id && 'trash' === get_post_status( $post_id ) ) {
+		if ( $post_id && 'trash' === $post->post_status ) {
 			return $this->error( 'trashed', 410 );
 		}
-		if ( $post_id && ( empty( $managed['ownership_valid'] ) || $managed['managed_revision'] !== $params['expected_revision'] || $managed['fingerprint'] !== $this->post_fingerprint( $post_id ) ) ) {
+		if ( $post_id && ( $managed['managed_revision'] !== $params['expected_revision'] || ! self::owns( $post, $managed ) ) ) {
 			return $this->error( 'revision_conflict' );
 		}
 		if ( ! $post_id && ( null !== $params['expected_revision'] || 'undo' === $action ) ) {
@@ -403,7 +487,7 @@ class Citecue_Managed_Content {
 			return $this->error( 'revision_conflict' );
 		}
 		$revision_key = 'citecue_revision_' . hash( 'sha256', wp_json_encode( array( $params['operation_id'], $params['managed_revision'] ) ) );
-		if ( ! add_option( $revision_key, $params['command_id'], '', false ) ) {
+		if ( ! $this->claim( $revision_key, $params['command_id'] ) ) {
 			return $this->error( 'revision_conflict' );
 		}
 		self::$writing = true;
@@ -441,43 +525,49 @@ class Citecue_Managed_Content {
 			}
 			$post_id = $result->get_data()['post_id'];
 		}
+		$post = $this->fresh_post( $post_id );
+		if ( ! $post ) {
+			return $this->error( 'transaction_failed', 503 );
+		}
 		$managed = array(
 			'operation_id'     => $params['operation_id'],
 			'command_id'       => $params['command_id'],
 			'managed_revision' => $params['managed_revision'],
 			'ownership_valid'  => true,
-			'fingerprint'      => $this->post_fingerprint( $post_id ),
+			'fingerprint'      => self::post_fingerprint( $post ),
 		);
-		if ( ! $binding && ! add_option(
+		if ( ! $binding && ! $this->claim(
 			$binding_key,
 			array(
 				'external_id' => $params['external_id'],
 				'post_id'     => $post_id,
-			),
-			'',
-			false
+			)
 		) ) {
 			return $this->error( 'operation_conflict' );
 		}
 		update_post_meta( $post_id, '_citecue_managed', $managed );
+		// A filter or a failed query can refuse the record. Without it the page
+		// could never be observed or undone, so nothing may be committed.
+		wp_cache_delete( $post_id, 'post_meta' );
+		if ( get_post_meta( $post_id, '_citecue_managed', true ) !== $managed ) {
+			return $this->error( 'transaction_failed', 503 );
+		}
 		$this->plugin->reporter->after_push( $post_id );
 		$data   = array_merge(
-			$this->observation( $post_id, $params, $managed ),
+			$this->observation( $post, $params, $managed ),
 			array(
 				'created' => $created,
 				'updated' => ! $created,
 			)
 		);
 		$status = $created ? 201 : 200;
-		if ( ! add_option(
+		if ( ! $this->claim(
 			$receipt_key,
 			array(
 				'fingerprint' => $fingerprint,
 				'data'        => $data,
 				'status'      => $status,
-			),
-			'',
-			false
+			)
 		) ) {
 			return $this->error( 'command_conflict' );
 		}
@@ -487,34 +577,46 @@ class Citecue_Managed_Content {
 	/**
 	 * Hashes the stored identity and rendered source, including visibility.
 	 *
-	 * @param int $post_id Post ID.
+	 * @param WP_Post $post Post.
 	 * @return string
 	 */
-	private function post_fingerprint( $post_id ) {
-		$post = get_post( $post_id );
+	private static function post_fingerprint( $post ) {
 		return hash( 'sha256', wp_json_encode( array( $post->post_content, $post->post_title, $post->post_excerpt, $post->post_status, $post->post_name, $post->post_password ) ) );
+	}
+
+	/**
+	 * Whether CiteCue still owns the page: no owner save revoked it, and the page
+	 * is what the last command stored. Observations, status reports and the public
+	 * marker all ask here, so they cannot disagree.
+	 *
+	 * @param WP_Post $post    Post.
+	 * @param array   $managed Ownership fields.
+	 * @return bool
+	 */
+	public static function owns( $post, array $managed ) {
+		return ! empty( $managed['ownership_valid'] ) && self::post_fingerprint( $post ) === $managed['fingerprint'];
 	}
 
 	/**
 	 * Describes current destination state, never public-delivery evidence.
 	 *
-	 * @param int   $post_id Post ID.
-	 * @param array $params Command fields.
-	 * @param array $managed Ownership fields.
+	 * @param WP_Post $post    Post, as stored.
+	 * @param array   $params  Command fields.
+	 * @param array   $managed Ownership fields.
 	 * @return array
 	 */
-	private function observation( $post_id, $params, $managed ) {
+	private function observation( $post, $params, $managed ) {
 		return array(
 			'external_id'      => $params['external_id'],
 			'operation_id'     => $managed['operation_id'],
 			'command_id'       => $params['command_id'],
 			'managed_revision' => $managed['managed_revision'],
-			'ownership_valid'  => ! empty( $managed['ownership_valid'] ) && $managed['fingerprint'] === $this->post_fingerprint( $post_id ),
-			'post_id'          => $post_id,
-			'status'           => get_post_status( $post_id ),
-			'permalink'        => get_permalink( $post_id ),
-			'edit_link'        => admin_url( 'post.php?post=' . $post_id . '&action=edit' ),
-			'seq'              => $this->plugin->reporter->current_seq( $post_id ),
+			'ownership_valid'  => self::owns( $post, $managed ),
+			'post_id'          => $post->ID,
+			'status'           => get_post_status( $post ),
+			'permalink'        => get_permalink( $post ),
+			'edit_link'        => admin_url( 'post.php?post=' . $post->ID . '&action=edit' ),
+			'seq'              => $this->plugin->reporter->current_seq( $post->ID ),
 		);
 	}
 
@@ -527,7 +629,7 @@ class Citecue_Managed_Content {
 	public function render_marker( $content ) {
 		$post_id = get_the_ID();
 		$managed = get_post_meta( $post_id, '_citecue_managed', true );
-		if ( ! is_singular() || ! in_the_loop() || is_preview() || is_user_logged_in() || post_password_required( $post_id ) || 'publish' !== get_post_status( $post_id ) || ! is_array( $managed ) || empty( $managed['ownership_valid'] ) || $managed['fingerprint'] !== $this->post_fingerprint( $post_id ) ) {
+		if ( ! is_singular() || ! in_the_loop() || is_preview() || is_user_logged_in() || post_password_required( $post_id ) || 'publish' !== get_post_status( $post_id ) || ! is_array( $managed ) || ! self::owns( get_post( $post_id ), $managed ) ) {
 			return $content;
 		}
 		return $content . "\n" . '<!-- citecue-publication:' . $managed['operation_id'] . ':' . $managed['managed_revision'] . ':' . $post_id . ' -->';
