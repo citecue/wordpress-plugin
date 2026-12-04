@@ -103,6 +103,16 @@ class Citecue_Settings {
 	}
 
 	/**
+	 * Use values read under the publication transaction's shared settings lock.
+	 *
+	 * @param array $values Current, default-merged settings.
+	 * @return void
+	 */
+	public function use_locked_values( array $values ) {
+		$this->values = $values;
+	}
+
+	/**
 	 * One setting value.
 	 *
 	 * @param string $key Setting key.
@@ -415,11 +425,12 @@ class Citecue_Settings {
 		$seo_head = (bool) $this->get( 'seo_head_enabled' );
 
 		return array(
-			'woocommerce'       => class_exists( 'WooCommerce' ),
-			'seo_head'          => $seo_head,
-			'body_blocks'       => $seo_head,
-			'seo_head_baseline' => $seo_head,
-			'publish_live'      => 'publish' === (string) $this->get( 'ingest_post_status' ),
+			'content_revision_v2' => true,
+			'woocommerce'         => class_exists( 'WooCommerce' ),
+			'seo_head'            => $seo_head,
+			'body_blocks'         => $seo_head,
+			'seo_head_baseline'   => $seo_head,
+			'publish_live'        => 'publish' === (string) $this->get( 'ingest_post_status' ),
 		);
 	}
 

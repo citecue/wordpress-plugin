@@ -68,6 +68,7 @@ class Citecue_Ingest {
 	 */
 	public function register() {
 		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
+		( new Citecue_Managed_Content( $this->plugin, $this ) )->register();
 		add_action( 'wp_head', array( $this, 'output_meta_description' ), 1 );
 	}
 
@@ -199,6 +200,41 @@ class Citecue_Ingest {
 			return new WP_Error( 'citecue_bad_json', __( 'Request body must be JSON.', 'citecue-ai-auto-fix' ), array( 'status' => 400 ) );
 		}
 
+		if ( array_intersect( array( 'operation_id', 'command_id', 'expected_revision', 'managed_revision', 'action' ), array_keys( $params ) ) ) {
+			return ( new Citecue_Managed_Content( $this->plugin, $this ) )->handle( $params );
+		}
+
+		// Every legacy push shares the external-ID lock with conditional writes.
+		// Conditional writes already hold it and invoke the legacy writer below.
+		if ( ! Citecue_Managed_Content::is_writing() ) {
+			global $wpdb;
+			$lock = Citecue_Managed_Content::lock_name( isset( $params['external_id'] ) ? $this->sanitize_external_id( $params['external_id'] ) : '' );
+			$held = Citecue_Managed_Content::acquire_lock( $lock, 5 );
+			// Stop only for a publish in progress. Where the database offers no
+			// lock there is no conditional writer to wait for, so carry on.
+			if ( false === $held ) {
+				return new WP_Error( 'citecue_publication_busy', 'publication_busy', array( 'status' => 503 ) );
+			}
+			Citecue_Managed_Content::set_legacy_lock( $lock );
+			try {
+				return $this->handle_legacy_content( $params );
+			} finally {
+				Citecue_Managed_Content::set_legacy_lock( null );
+				if ( $held ) {
+					$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+				}
+			}
+		}
+		return $this->handle_legacy_content( $params );
+	}
+
+	/**
+	 * Applies the legacy payload while its external identity is locked.
+	 *
+	 * @param array $params Payload.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	private function handle_legacy_content( array $params ) {
 		$external_id = isset( $params['external_id'] ) ? $this->sanitize_external_id( $params['external_id'] ) : '';
 		$title       = isset( $params['title'] ) ? sanitize_text_field( (string) $params['title'] ) : '';
 		$content_raw = isset( $params['content'] ) ? (string) $params['content'] : '';

@@ -550,4 +550,31 @@ class Test_Citecue_Lifecycle extends Citecue_Test_Case {
 
 		require dirname( __DIR__, 2 ) . '/uninstall.php';
 	}
+
+	/**
+	 * Conditional publication keeps a durable receipt, an operation binding and
+	 * a revision token per command, plus an ownership record on the page.
+	 * Nothing prunes them while the plugin lives, so uninstall is where they
+	 * go — the page itself still belongs to the site.
+	 *
+	 * @return void
+	 */
+	public function test_uninstall_removes_conditional_publication_bookkeeping() {
+		$post_id  = self::factory()->post->create( array( 'post_type' => 'page' ) );
+		$receipt  = 'citecue_command_' . str_repeat( 'a', 64 );
+		$binding  = 'citecue_operation_' . str_repeat( 'b', 64 );
+		$revision = 'citecue_revision_' . str_repeat( 'c', 64 );
+		update_post_meta( $post_id, '_citecue_managed', array( 'operation_id' => 'draft_1' ) );
+		add_option( $receipt, array( 'status' => 201 ), '', false );
+		add_option( $binding, array( 'post_id' => $post_id ), '', false );
+		add_option( $revision, 'create_1', '', false );
+
+		$this->run_uninstall();
+
+		$this->assertFalse( get_option( $receipt ) );
+		$this->assertFalse( get_option( $binding ) );
+		$this->assertFalse( get_option( $revision ) );
+		$this->assertSame( '', get_post_meta( $post_id, '_citecue_managed', true ) );
+		$this->assertInstanceOf( WP_Post::class, get_post( $post_id ) );
+	}
 }

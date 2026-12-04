@@ -66,11 +66,27 @@ unset( $citecue_dismissal_key, $citecue_dismissal_keys, $citecue_site_ids, $cite
  */
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( 'citecue_deleted_report_' ) . '%' ) );
+
+/*
+ * Conditional publication: one command receipt, one operation binding and one
+ * revision token per command CiteCue ever sent. They are kept for the life of
+ * the install on purpose — a receipt is what makes a replayed command safe —
+ * so nothing prunes them, and uninstall is the only place they go.
+ */
 $wpdb->query(
 	$wpdb->prepare(
-		"DELETE FROM {$wpdb->postmeta} WHERE meta_key LIKE %s OR meta_key LIKE %s",
+		"DELETE FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s",
+		$wpdb->esc_like( 'citecue_command_' ) . '%',
+		$wpdb->esc_like( 'citecue_operation_' ) . '%',
+		$wpdb->esc_like( 'citecue_revision_' ) . '%'
+	)
+);
+$wpdb->query(
+	$wpdb->prepare(
+		"DELETE FROM {$wpdb->postmeta} WHERE meta_key LIKE %s OR meta_key LIKE %s OR meta_key = %s",
 		$wpdb->esc_like( '_citecue_report_' ) . '%',
-		$wpdb->esc_like( '_citecue_reported_' ) . '%'
+		$wpdb->esc_like( '_citecue_reported_' ) . '%',
+		'_citecue_managed'
 	)
 );
 // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching

@@ -4,7 +4,7 @@ Tags: ai, ai-crawlers, gptbot, ai-seo, woocommerce
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.5.1
+Stable tag: 1.6.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -70,7 +70,7 @@ Before a URL is cached, queued or sent, every query argument WordPress does not 
 
 **Refreshing the AI-crawler list** — once a day, on WP-Cron, for a connected site only. An unauthenticated request to `/api/delivery/v1/crawlers` fetches the current list of AI crawler User-Agent tokens, so newly launched crawlers are recognised without a plugin update.
 
-**Reporting status changes** — in the background, on WP-Cron, after you publish, unpublish, trash, restore, permanently delete or re-address a post or page that CiteCue pushed, or edit the text of a live one, on a connected site that accepts content pushes and has an https address. The plugin posts to `/api/delivery/v2/content-status`: the post's CiteCue content id and source label, its WordPress post id, its status (published, draft, trash or deleted), its public address when it is published, whether its text was edited since CiteCue sent it, a per-post counter, a timestamp and this site's address. It never sends the post's text, title or author, or any visitor data. Reports are sent one at a time, at most 20 per run, and a failed report is retried up to four times, over about an hour or over several hours when CiteCue asks the plugin to wait longer, and then dropped. Posts CiteCue did not push are never reported.
+**Reporting status changes** — in the background, on WP-Cron, after you publish, unpublish, trash, restore, permanently delete or re-address a post or page that CiteCue pushed, or edit the text of a live one, on a connected site that accepts content pushes and has an https address. The plugin posts to `/api/delivery/v2/content-status`: the post's CiteCue content id and source label, its WordPress post id, its status (published, draft, trash or deleted), its public address when it is published, whether its text was edited since CiteCue sent it, a per-post counter, a timestamp and this site's address. For a page CiteCue Autopilot published, it also sends the operation, command and revision ids CiteCue gave it, and whether the page is still as CiteCue left it. It never sends the post's text, title or author, or any visitor data. Reports are sent one at a time, at most 20 per run, and a failed report is retried up to four times, over about an hour or over several hours when CiteCue asks the plugin to wait longer, and then dropped. Posts CiteCue did not push are never reported.
 
 **Verifying the installation** — when you connect, and whenever you click "Verify installation". The plugin requests your own site's `/llms.txt` over HTTP, identifying itself as an AI crawler, to confirm the plugin answers rather than a cache or CDN. This request goes to your site, not to CiteCue.
 
@@ -142,6 +142,9 @@ Yes. Store pages (cart, checkout, account, all WooCommerce endpoints) are never 
 
 == Upgrade Notice ==
 
+= 1.6.0 =
+Lets CiteCue Autopilot publish a page here, check that it is live and undo it. Maximum status still decides how visible it can be, and a page you edit is yours: Autopilot stops changing it. Nothing to reconfigure.
+
 = 1.5.1 =
 Pages you publish in CiteCue now go live on your site instead of waiting as drafts. If Maximum status is Draft, updating moves it to Published once. To keep drafts, set it back to Draft in Settings → CiteCue.
 
@@ -170,6 +173,13 @@ Adds enriched page metadata for live pages. Existing connections need one reconn
 The plugin folder is now citecue-ai-auto-fix. If you installed 1.0.0 by uploading the zip from GitHub, delete the old citecue folder after updating — your settings and connection are stored in the database and carry over untouched.
 
 == Changelog ==
+
+= 1.6.0 =
+* New: CiteCue Autopilot can publish a page here, confirm that it is live, publish one that was held as a draft, and undo its own change, which returns the page to Draft. It works through the same signed content endpoint, only while content pushes are accepted, and Maximum status still has the final say.
+* A page you save in WordPress is yours, even if you changed nothing: Autopilot no longer updates or undoes it. A page you trashed or deleted is not created again.
+* A request that is repeated after a lost reply returns the first answer instead of creating a second page. Autopilot publishing needs InnoDB tables and a database that supports advisory locks; without them it is refused, and ordinary pushes keep working.
+* Pages Autopilot published carry an HTML comment with their CiteCue operation and revision ids, so CiteCue can check what visitors really get. Logged-in users and previews do not see it. Status reports for these pages carry the same ids.
+* Uninstalling also removes the records kept for this. The pages themselves are left alone.
 
 = 1.5.1 =
 * Publishing a page in CiteCue now publishes it here. Maximum status starts at Published; it used to start at Draft, which kept every page CiteCue published as a draft until someone changed the setting.
