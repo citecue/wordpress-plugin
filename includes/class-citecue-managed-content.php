@@ -32,6 +32,12 @@ class Citecue_Managed_Content {
 	 */
 	private static $writing = false;
 	/**
+	 * Existing page that conditional write updates; 0 while it creates one.
+	 *
+	 * @var int
+	 */
+	private static $target = 0;
+	/**
 	 * Locks held by ordinary WordPress saves.
 	 *
 	 * @var array
@@ -175,7 +181,9 @@ class Citecue_Managed_Content {
 	 * @return void
 	 */
 	public function owner_write( $post_id ) {
-		if ( self::$writing || isset( self::$owner_locks[ $post_id ] ) ) {
+		// The command's own page. A page it is creating has no ownership record
+		// yet, so the check below lets that one through.
+		if ( ( self::$writing && self::$target === (int) $post_id ) || isset( self::$owner_locks[ $post_id ] ) ) {
 			return;
 		}
 		$managed = get_post_meta( $post_id, '_citecue_managed', true );
@@ -183,7 +191,10 @@ class Citecue_Managed_Content {
 			return;
 		}
 		$lock = self::lock_name( get_post_meta( $post_id, '_citecue_external_id', true ) );
-		if ( self::$legacy_lock !== $lock ) {
+		// A save hook of the command's page is saving another page. Waiting for
+		// that page's lock while holding this one could deadlock two commands,
+		// and the open transaction already holds the row it writes.
+		if ( ! self::$writing && self::$legacy_lock !== $lock ) {
 			$held = self::acquire_lock( $lock, 10 );
 			if ( false === $held ) {
 				wp_die( esc_html__( 'This page is being published. Please retry the save.', 'citecue-ai-auto-fix' ) );
@@ -311,12 +322,15 @@ class Citecue_Managed_Content {
 				return $this->error( 'ingest_disabled', 403 );
 			}
 			$this->plugin->settings->use_locked_values( $current );
-			$result = $this->apply( $params, $action );
+			$result = $this->apply( $params, $action, $this->connection_id() );
 			if ( is_wp_error( $result ) ) {
 				$wpdb->query( 'ROLLBACK' );
 				$this->discard_rolled_back_cache();
 			} else {
-				if ( false === $wpdb->query( 'COMMIT' ) ) {
+				// If the connection was lost, wpdb sent COMMIT again on a new one,
+				// where it succeeds without committing anything. Only a stored
+				// receipt says this command was applied.
+				if ( false === $wpdb->query( 'COMMIT' ) || ( self::$writing && ! is_array( $this->record( $this->receipt_key( $params ) ) ) ) ) {
 					$wpdb->query( 'ROLLBACK' );
 					$this->discard_rolled_back_cache();
 					return $this->error( 'transaction_failed', 503 );
@@ -334,6 +348,7 @@ class Citecue_Managed_Content {
 			throw $error;
 		} finally {
 			self::$writing = false;
+			self::$target  = 0;
 			wp_suspend_cache_addition( $was_suspended );
 			$this->release_locks( $locks );
 		}
@@ -350,6 +365,26 @@ class Citecue_Managed_Content {
 		foreach ( $locks as $lock ) {
 			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
 		}
+	}
+
+	/**
+	 * Identifies the database session, which a reconnect replaces.
+	 *
+	 * @return string
+	 */
+	private function connection_id() {
+		global $wpdb;
+		return (string) $wpdb->get_var( 'SELECT CONNECTION_ID()' );
+	}
+
+	/**
+	 * Names the option that holds a command's receipt.
+	 *
+	 * @param array $params Signed fields.
+	 * @return string
+	 */
+	private function receipt_key( array $params ) {
+		return 'citecue_command_' . hash( 'sha256', wp_json_encode( array( $params['operation_id'], $params['command_id'] ) ) );
 	}
 
 	/**
@@ -437,13 +472,14 @@ class Citecue_Managed_Content {
 	 * Applies a command while holding its external-ID lock, and the
 	 * transaction a write adds. An observation holds only the lock.
 	 *
-	 * @param array  $params Signed fields.
-	 * @param string $action Command action.
+	 * @param array  $params     Signed fields.
+	 * @param string $action     Command action.
+	 * @param string $connection Database session the transaction began on; unused by an observation.
 	 * @return WP_REST_Response|WP_Error
 	 */
-	private function apply( array $params, $action ) {
+	private function apply( array $params, $action, $connection = '' ) {
 		global $wpdb;
-		$receipt_key = 'citecue_command_' . hash( 'sha256', wp_json_encode( array( $params['operation_id'], $params['command_id'] ) ) );
+		$receipt_key = $this->receipt_key( $params );
 		ksort( $params );
 		$fingerprint = hash( 'sha256', wp_json_encode( $params ) );
 		$receipt     = 'observe' === $action ? null : $this->record( $receipt_key );
@@ -491,6 +527,7 @@ class Citecue_Managed_Content {
 			return $this->error( 'revision_conflict' );
 		}
 		self::$writing = true;
+		self::$target  = $post_id;
 		$created       = ! $post_id;
 		if ( 'undo' === $action ) {
 			$this->plugin->reporter->suspend();
@@ -561,6 +598,11 @@ class Citecue_Managed_Content {
 			)
 		);
 		$status = $created ? 201 : 200;
+		// On a replaced connection the earlier steps are gone, and a receipt
+		// would be stored at once and answer every retry with a success.
+		if ( $this->connection_id() !== $connection ) {
+			return $this->error( 'transaction_failed', 503 );
+		}
 		if ( ! $this->claim(
 			$receipt_key,
 			array(

@@ -47,7 +47,8 @@ the observation's `command_id`, `managed_revision` and `ownership_valid`.
 Writes return those fields plus `created`/`updated`. An owner-edited page returns
 its current status with `ownership_valid: false`; a trashed page is observable
 as `status: "trash"`. An observation opens no transaction and takes no row
-locks, so polling one never blocks an editor's save. Status callbacks add the original operation, last applied
+locks. It holds the external-ID lock for its few reads, so an editor's save of
+that page at the same moment waits for them. Status callbacks add the original operation, last applied
 command, managed revision and ownership validity to the existing report.
 
 Errors distinguish:
@@ -75,8 +76,10 @@ Errors distinguish:
   post/options/meta tables not on InnoDB. The plugin refuses unsafe expanded
   writes. Observations never return it.
 - 503 `citecue_transaction_failed`: the database refused to begin or commit the
-  write, or the page's ownership record could not be stored. Nothing was applied;
-  the same command can be retried.
+  write, the page's ownership record could not be stored, or the database
+  connection was lost before the commit. No receipt was stored, so the same
+  command can be retried. After a connection lost halfway the retry can answer
+  `citecue_revision_conflict`; observe the page to see what it holds.
 
 `POST /wp-json/citecue/v1/capabilities` uses the same fresh HMAC and enabled-ingest
 permission check. It returns current flat boolean capabilities, including

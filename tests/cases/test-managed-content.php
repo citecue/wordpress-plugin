@@ -696,6 +696,112 @@ class Test_Citecue_Managed_Content extends Citecue_Test_Case {
 		$this->assertSame( 201, $this->send()->get_status() );
 	}
 
+	/**
+	 * When the connection drops, wpdb reconnects and sends the statement again.
+	 * A COMMIT sent again succeeds on a session that never began the transaction,
+	 * after the server rolled the page back with the lost one.
+	 */
+	public function test_commit_repeated_on_a_new_connection_is_not_reported_as_published() {
+		$lost = static function ( $query ) {
+			return 'COMMIT' === $query ? 'ROLLBACK TO SAVEPOINT citecue_test_command' : $query;
+		};
+		add_filter( 'query', $lost, 5 );
+		$refused = $this->send();
+		remove_filter( 'query', $lost, 5 );
+
+		$this->assertSame( 503, $refused->get_status() );
+		$this->assertSame( 'citecue_transaction_failed', $refused->get_data()['code'] );
+		$this->assertCount( 0, get_posts( array( 'post_type' => 'page' ) ) );
+		$this->assertSame( 201, $this->send()->get_status() );
+	}
+
+	/**
+	 * A connection lost halfway leaves the rest of the command outside any
+	 * transaction, so it must not leave a receipt that replays as a success.
+	 */
+	public function test_connection_replaced_during_a_command_leaves_no_receipt() {
+		$reads   = 0;
+		$replace = static function ( $query ) use ( &$reads ) {
+			if ( 'SELECT CONNECTION_ID()' !== $query ) {
+				return $query;
+			}
+			return 'SELECT ' . ( ++$reads );
+		};
+		add_filter( 'query', $replace );
+		$refused = $this->send();
+		remove_filter( 'query', $replace );
+
+		$this->assertSame( 503, $refused->get_status() );
+		$this->assertSame( 'citecue_transaction_failed', $refused->get_data()['code'] );
+		$this->assertSame( 201, $this->send()->get_status() );
+	}
+
+	/**
+	 * A save hook can save another page CiteCue published. That is an ordinary
+	 * save of that page, whatever caused it, and it must not wait for a lock
+	 * while this command holds its own.
+	 */
+	public function test_saving_another_managed_page_during_a_command_revokes_that_page_only() {
+		$other = $this->send()->get_data()['post_id'];
+		$locks = array();
+		$spy   = static function ( $query ) use ( &$locks ) {
+			if ( false !== strpos( $query, 'GET_LOCK' ) ) {
+				$locks[] = $query;
+			}
+			return $query;
+		};
+		$done  = false;
+		$hook  = static function ( $post_id ) use ( $other, &$done ) {
+			if ( ! $done && $post_id !== $other ) {
+				$done = true;
+				wp_update_post( array( 'ID' => $other ) );
+			}
+		};
+		add_action( 'save_post', $hook );
+		add_filter( 'query', $spy );
+		$sent = $this->send(
+			array(
+				'external_id'  => 'optp_2',
+				'operation_id' => 'draft_2',
+			)
+		);
+		remove_filter( 'query', $spy );
+		remove_action( 'save_post', $hook );
+
+		$this->assertTrue( $done );
+		$this->assertSame( 201, $sent->get_status() );
+		$this->assertTrue( $sent->get_data()['ownership_valid'] );
+		$this->assertFalse( get_post_meta( $other, '_citecue_managed', true )['ownership_valid'] );
+		$this->assertCount( 2, $locks );
+	}
+
+	/** Plugins that save the same post again from save_post are common. */
+	public function test_a_page_saved_again_by_its_own_save_hook_stays_owned() {
+		$id   = $this->send()->get_data()['post_id'];
+		$done = false;
+		$hook = static function ( $post_id ) use ( &$done ) {
+			if ( ! $done ) {
+				$done = true;
+				wp_update_post( array( 'ID' => $post_id ) );
+			}
+		};
+		add_action( 'save_post', $hook );
+		$sent = $this->send(
+			array(
+				'command_id'        => 'update_1',
+				'expected_revision' => 'rev_1',
+				'managed_revision'  => 'rev_2',
+				'title'             => 'A better answer',
+			)
+		);
+		remove_action( 'save_post', $hook );
+
+		$this->assertTrue( $done );
+		$this->assertSame( 200, $sent->get_status() );
+		$this->assertTrue( $sent->get_data()['ownership_valid'] );
+		$this->assertTrue( get_post_meta( $id, '_citecue_managed', true )['ownership_valid'] );
+	}
+
 	/** Core's wp_publish_post() writes the row without the hook that revokes ownership. */
 	public function test_report_agrees_with_observation_when_a_status_change_skips_the_save_hooks() {
 		$this->plugin->settings->update( array( 'ingest_post_status' => 'draft' ) );
