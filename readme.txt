@@ -4,7 +4,7 @@ Tags: ai, ai-crawlers, gptbot, ai-seo, woocommerce
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.6.0
+Stable tag: 1.6.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -142,6 +142,9 @@ Yes. Store pages (cart, checkout, account, all WooCommerce endpoints) are never 
 
 == Upgrade Notice ==
 
+= 1.6.1 =
+Makes CiteCue Autopilot publishing safer when the database connection drops while a page is being saved. Nothing to reconfigure.
+
 = 1.6.0 =
 Lets CiteCue Autopilot publish a page here, check that it is live and undo it. Maximum status still decides how visible it can be, and a page you edit is yours: Autopilot stops changing it. Nothing to reconfigure.
 
@@ -173,6 +176,10 @@ Adds enriched page metadata for live pages. Existing connections need one reconn
 The plugin folder is now citecue-ai-auto-fix. If you installed 1.0.0 by uploading the zip from GitHub, delete the old citecue folder after updating — your settings and connection are stored in the database and carry over untouched.
 
 == Changelog ==
+
+= 1.6.1 =
+* If the database connection drops while CiteCue Autopilot is publishing a page, the plugin no longer reports a page the database did not keep. It answers with an error that CiteCue can safely retry.
+* If another plugin saves a second Autopilot page while one is being published, that second page now counts as edited by you, as with any other save.
 
 = 1.6.0 =
 * New: CiteCue Autopilot can publish a page here, confirm that it is live, publish one that was held as a draft, and undo its own change, which returns the page to Draft. It works through the same signed content endpoint, only while content pushes are accepted, and Maximum status still has the final say.
