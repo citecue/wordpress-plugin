@@ -109,6 +109,7 @@ final class Citecue_Plugin {
 
 		add_action( 'init', array( $this, 'on_init' ) );
 		add_action( self::CRON_HOOK, array( $this, 'daily_sync' ) );
+		add_action( Citecue_Connect::REFRESH_HOOK, array( $this->connect, 'refresh_capabilities' ) );
 	}
 
 	/**
@@ -181,6 +182,10 @@ final class Citecue_Plugin {
 	public function on_init() {
 		$this->settings->adopt_publish_default();
 
+		// Schedules only (never the HTTP call): a new plugin version or
+		// capability map reaches CiteCue from WP-Cron, not a visitor's request.
+		$this->connect->maybe_schedule_capability_refresh();
+
 		if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
 			wp_schedule_event( time() + MINUTE_IN_SECONDS, 'daily', self::CRON_HOOK );
 		}
@@ -242,6 +247,7 @@ final class Citecue_Plugin {
 		// Pending status reports stay marked on their posts; activate() and the
 		// daily sync schedule the drain again, and they are sent then.
 		wp_clear_scheduled_hook( Citecue_Status_Reporter::DRAIN_HOOK );
+		wp_clear_scheduled_hook( Citecue_Connect::REFRESH_HOOK );
 		// Queued metadata refreshes, one per URL. wp_unschedule_hook(), not
 		// wp_clear_scheduled_hook(): the latter only clears events whose
 		// arguments match the ones passed, and every one of these carries its

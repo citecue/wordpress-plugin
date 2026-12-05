@@ -20,6 +20,7 @@
  *       slug         string  optional
  *       status       string  optional — draft|pending|publish, capped by the configured maximum
  *       type         string  optional — post|page|product (product requires WooCommerce; default from settings)
+ *       parent_path  string  optional — pages, on insert only: folder as bare segments (resources/guides); missing levels are created as draft pages
  *       categories   array   optional — category names, created if missing (posts: category; products: product_cat)
  *       tags         array   optional — tag names (posts: post_tag; products: product_tag)
  *       sku          string  optional — products only; also matches an existing product to adopt (with force)
@@ -27,6 +28,8 @@
  *       meta_description string optional — stored as _citecue_meta_description
  *       source       string  optional — provenance label (e.g. "content_brief:opp_123")
  *       force        bool    optional — overwrite even if the post was edited in WordPress
+ *
+ *   POST /wp-json/citecue/v1/slug-check — signed like /content; body { parent_path, slug }; writes nothing.
  *
  *   GET /wp-json/citecue/v1/health — public, minimal install handshake.
  *
@@ -90,6 +93,16 @@ class Citecue_Ingest {
 
 		register_rest_route(
 			self::REST_NAMESPACE,
+			'/slug-check',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'handle_slug_check' ),
+				'permission_callback' => array( $this, 'verify_request' ),
+			)
+		);
+
+		register_rest_route(
+			self::REST_NAMESPACE,
 			'/health',
 			array(
 				'methods'             => 'GET',
@@ -112,6 +125,37 @@ class Citecue_Ingest {
 				'delivery'    => (bool) ( $this->plugin->settings->get( 'serve_enabled' ) && $this->plugin->settings->is_delivery_configured() ),
 				'ingest'      => (bool) $this->plugin->settings->get( 'ingest_enabled' ),
 				'woocommerce' => class_exists( 'WooCommerce' ),
+			)
+		);
+	}
+
+	/**
+	 * Answers which slug a new page would get under a folder. Writes nothing.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function handle_slug_check( WP_REST_Request $request ) {
+		$params = $request->get_json_params();
+		if ( ! is_array( $params ) || ! isset( $params['slug'] ) || '' === sanitize_title( (string) $params['slug'] ) ) {
+			return new WP_Error( 'citecue_bad_json', __( 'Request body must be JSON with a slug.', 'citecue-ai-auto-fix' ), array( 'status' => 400 ) );
+		}
+		$plan = Citecue_Page_Folders::plan( isset( $params['parent_path'] ) ? $params['parent_path'] : '', (string) $params['slug'] );
+		if ( is_wp_error( $plan ) ) {
+			if ( 'citecue_folder_conflict' === $plan->get_error_code() ) {
+				return rest_ensure_response(
+					array(
+						'ok'    => false,
+						'error' => 'folder_conflict',
+					)
+				);
+			}
+			return $plan;
+		}
+		return rest_ensure_response(
+			array(
+				'ok'   => true,
+				'slug' => $plan['slug'],
 			)
 		);
 	}
@@ -320,6 +364,28 @@ class Citecue_Ingest {
 
 		$status = $this->resolve_status( isset( $params['status'] ) ? (string) $params['status'] : '', $existing_id );
 
+		// A new page pushed into a folder: check everything before creating
+		// anything, so a refusal leaves the site untouched. Insert only; an
+		// update never changes the parent.
+		$folder_plan = null;
+		if ( 'page' === $post_type && ! $existing_id && isset( $params['parent_path'] ) && '' !== trim( (string) $params['parent_path'], '/' ) ) {
+			$requested_slug = isset( $params['slug'] ) ? sanitize_title( (string) $params['slug'] ) : '';
+			$folder_plan    = Citecue_Page_Folders::plan( $params['parent_path'], '' !== $requested_slug ? $requested_slug : sanitize_title( $title ) );
+			if ( is_wp_error( $folder_plan ) ) {
+				return $folder_plan;
+			}
+			if ( '' !== $requested_slug && $folder_plan['slug'] !== $requested_slug ) {
+				return new WP_Error(
+					'citecue_slug_taken',
+					__( 'That slug is already used under this folder.', 'citecue-ai-auto-fix' ),
+					array(
+						'status' => 409,
+						'slug'   => $folder_plan['slug'],
+					)
+				);
+			}
+		}
+
 		// CiteCue knows what it is writing, so the status reporter must not send
 		// it back as a change made in WordPress. Resumed in `finally`: every
 		// error return below, and an exception from a filter, still lets go.
@@ -346,6 +412,13 @@ class Citecue_Ingest {
 				}
 				if ( $existing_id ) {
 					$postarr['ID'] = $existing_id;
+				}
+				if ( $folder_plan ) {
+					$parent_id = Citecue_Page_Folders::create( $folder_plan, $postarr['post_author'] );
+					if ( is_wp_error( $parent_id ) ) {
+						return $parent_id;
+					}
+					$postarr['post_parent'] = $parent_id;
 				}
 
 				/**
@@ -406,7 +479,7 @@ class Citecue_Ingest {
 			'updated'   => (bool) $existing_id,
 			'post_id'   => $post_id,
 			'status'    => get_post_status( $post_id ),
-			'permalink' => get_permalink( $post_id ),
+			'permalink' => Citecue_Page_Folders::reported_permalink( $post_id ),
 			'edit_link' => add_query_arg(
 				array(
 					'post'   => $post_id,

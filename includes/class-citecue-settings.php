@@ -72,6 +72,12 @@ class Citecue_Settings {
 			// can toggle, this one tracks what this BUILD of the plugin is able
 			// to do, and only one of them changes when the plugin updates.
 			'capabilities_reported'   => null,
+			// The plugin version and capability-map hash last SENT to CiteCue
+			// successfully (connect claim or self-refresh). Empty until then.
+			// Compared on load to decide whether to schedule a self-refresh —
+			// see Citecue_Connect::maybe_schedule_capability_refresh().
+			'capabilities_sent_version' => '',
+			'capabilities_sent_hash'    => '',
 			// Content ingest (CiteCue -> WordPress post creation).
 			'ingest_enabled'          => false,
 			// When CiteCue was last found to hold no signing secret for this
@@ -431,6 +437,11 @@ class Citecue_Settings {
 			'body_blocks'         => $seo_head,
 			'seo_head_baseline'   => $seo_head,
 			'publish_live'        => 'publish' === (string) $this->get( 'ingest_post_status' ),
+			// A fact about the plugin build, not a customer setting. It reaches
+			// CiteCue through self-refresh after an update, so it is NOT in
+			// active_delivery_capabilities() and never triggers the Reconnect
+			// notice.
+			'page_folders'        => true,
 		);
 	}
 
@@ -579,6 +590,12 @@ class Citecue_Settings {
 				$names = array_values( array_filter( array_map( 'strval', (array) $reported ), 'strlen' ) );
 				sort( $names );
 				$out['capabilities_reported'] = $names;
+			}
+		}
+
+		foreach ( array( 'capabilities_sent_version', 'capabilities_sent_hash' ) as $sent_key ) {
+			if ( isset( $input[ $sent_key ] ) && is_string( $input[ $sent_key ] ) ) {
+				$out[ $sent_key ] = sanitize_text_field( $input[ $sent_key ] );
 			}
 		}
 

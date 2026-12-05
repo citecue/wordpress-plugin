@@ -203,6 +203,34 @@ class Citecue_Api_Client {
 	}
 
 	/**
+	 * POST /api/delivery/v2/connect/capabilities — re-sends the declared
+	 * capability map with the site key (self-refresh after a plugin update).
+	 *
+	 * Sent from WP-Cron only. No redirects (the key rides on it).
+	 *
+	 * @param array $capabilities The declared capability map.
+	 * @return array|WP_Error {status:int}
+	 */
+	public function post_capabilities( array $capabilities ) {
+		$response = wp_remote_post(
+			$this->settings->api_base() . '/api/delivery/v2/connect/capabilities',
+			array(
+				'timeout'     => 10,
+				'redirection' => 0,
+				'user-agent'  => 'CiteCue-WordPress/' . CITECUE_VERSION . ' (+' . home_url( '/' ) . ')',
+				'headers'     => array_merge( $this->auth_headers(), array( 'Content-Type' => 'application/json' ) ),
+				'body'        => wp_json_encode( array( 'capabilities' => $capabilities ) ),
+			)
+		);
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		return array( 'status' => (int) wp_remote_retrieve_response_code( $response ) );
+	}
+
+	/**
 	 * POST /api/delivery/v2/content-status — reports one CiteCue post's status.
 	 *
 	 * Sent from WP-Cron, never from a visitor's or an editor's request. No
