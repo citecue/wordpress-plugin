@@ -279,6 +279,31 @@ class Citecue_Ingest {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	private function handle_legacy_content( array $params ) {
+		// New pages in a folder plan and create folder levels: one request at a
+		// time per top-level folder, or two first pushes make two draft parents.
+		$folder_lock = null;
+		if ( isset( $params['parent_path'] ) && '' !== trim( (string) $params['parent_path'], '/' ) ) {
+			$folder_lock = Citecue_Page_Folders::acquire_lock( $params['parent_path'] );
+			if ( false === $folder_lock ) {
+				return new WP_Error( 'citecue_busy', 'busy', array( 'status' => 503 ) );
+			}
+		}
+		try {
+			return $this->write_legacy_content( $params );
+		} finally {
+			if ( $folder_lock ) {
+				Citecue_Page_Folders::release_lock( $folder_lock );
+			}
+		}
+	}
+
+	/**
+	 * Writes the legacy payload (the body of handle_legacy_content()).
+	 *
+	 * @param array $params Payload.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	private function write_legacy_content( array $params ) {
 		$external_id = isset( $params['external_id'] ) ? $this->sanitize_external_id( $params['external_id'] ) : '';
 		$title       = isset( $params['title'] ) ? sanitize_text_field( (string) $params['title'] ) : '';
 		$content_raw = isset( $params['content'] ) ? (string) $params['content'] : '';
@@ -413,8 +438,9 @@ class Citecue_Ingest {
 				if ( $existing_id ) {
 					$postarr['ID'] = $existing_id;
 				}
-				if ( $folder_plan ) {
-					$parent_id = Citecue_Page_Folders::create( $folder_plan, $postarr['post_author'] );
+					$created_folders = array();
+					if ( $folder_plan ) {
+					$parent_id = Citecue_Page_Folders::create( $folder_plan, $postarr['post_author'], $created_folders );
 					if ( is_wp_error( $parent_id ) ) {
 						return $parent_id;
 					}
@@ -432,6 +458,7 @@ class Citecue_Ingest {
 
 				$result = $existing_id ? wp_update_post( $postarr, true ) : wp_insert_post( $postarr, true );
 				if ( is_wp_error( $result ) ) {
+					Citecue_Page_Folders::remove( $created_folders );
 					$result->add_data( array( 'status' => 500 ) );
 					return $result;
 				}

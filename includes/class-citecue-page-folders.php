@@ -213,6 +213,121 @@ class Citecue_Page_Folders {
 	}
 
 	/**
+	 * Whether the first segment of a folder path is a URL prefix that WordPress
+	 * already routes to something other than pages: the post permalink front,
+	 * the category and tag bases, and any public post type's or taxonomy's
+	 * rewrite slug. A page under it can be shadowed by, or shadow, that content.
+	 *
+	 * @param string $first First segment of the folder path.
+	 * @return bool
+	 */
+	private static function is_reserved_prefix( $first ) {
+		global $wp_rewrite;
+		$first_of = static function ( $slug ) {
+			$slug  = trim( (string) $slug, '/' );
+			$parts = explode( '/', $slug );
+			return (string) $parts[0];
+		};
+
+		$reserved = array();
+		if ( $wp_rewrite && $wp_rewrite->using_permalinks() ) {
+			$reserved[] = $first_of( $wp_rewrite->front );
+		}
+		$reserved[] = $first_of( get_option( 'category_base' ) ? get_option( 'category_base' ) : 'category' );
+		$reserved[] = $first_of( get_option( 'tag_base' ) ? get_option( 'tag_base' ) : 'tag' );
+
+		foreach ( get_post_types( array( 'public' => true ), 'objects' ) as $name => $type ) {
+			if ( in_array( $name, array( 'page', 'attachment', 'post' ), true ) || empty( $type->rewrite ) ) {
+				continue;
+			}
+			$reserved[] = $first_of( is_array( $type->rewrite ) && ! empty( $type->rewrite['slug'] ) ? $type->rewrite['slug'] : $name );
+			if ( is_string( $type->has_archive ) ) {
+				$reserved[] = $first_of( $type->has_archive );
+			}
+		}
+		foreach ( get_taxonomies( array( 'public' => true ), 'objects' ) as $name => $taxonomy ) {
+			if ( empty( $taxonomy->rewrite ) ) {
+				continue;
+			}
+			$reserved[] = $first_of( is_array( $taxonomy->rewrite ) && ! empty( $taxonomy->rewrite['slug'] ) ? $taxonomy->rewrite['slug'] : $name );
+		}
+
+		return in_array( $first, array_filter( $reserved, 'strlen' ), true );
+	}
+
+	/**
+	 * The non-page post the rewrite rules would serve at a path, ignoring the
+	 * verbose page rule: with a structure that starts with %postname% or
+	 * %category%, WordPress tries the page rule first, so url_to_postid() reports
+	 * nothing for a path where a new page would silently take over from a post.
+	 *
+	 * @param string $path Path from the site root, no slashes at either end.
+	 * @return int Post ID, or 0.
+	 */
+	private static function other_post_at( $path ) {
+		$id = (int) url_to_postid( home_url( '/' . $path . '/' ) );
+		if ( $id > 0 && 'page' !== get_post_type( $id ) ) {
+			return $id;
+		}
+		// A structure whose verbose page rule comes first has no post rule to
+		// match; ask the posts that carry the slug where their permalinks put them.
+		$slug  = (string) substr( $path, (int) strrpos( '/' . $path, '/' ) );
+		$found = get_posts(
+			array(
+				'name'           => $slug,
+				'post_type'      => array_diff( get_post_types( array( 'public' => true ) ), array( 'page', 'attachment' ) ),
+				'post_status'    => array( 'publish', 'private', 'future' ),
+				'fields'         => 'ids',
+				'posts_per_page' => 20,
+				'no_found_rows'  => true,
+			)
+		);
+		foreach ( $found as $candidate ) {
+			if ( self::site_path( get_permalink( $candidate ) ) === $path ) {
+				return (int) $candidate;
+			}
+		}
+		return 0;
+	}
+
+	/**
+	 * Takes the folder lock, waiting briefly for another request that holds it.
+	 * A lock older than 30 seconds belongs to a request that died, and is taken over.
+	 *
+	 * @param mixed $path Folder path; the lock is on its first segment, the level every path under it shares.
+	 * @return string|false The lock's option name, or false when it stayed held.
+	 */
+	public static function acquire_lock( $path ) {
+		$segments = explode( '/', trim( (string) $path, '/' ) );
+		$name     = 'citecue_folder_lock_' . md5( (string) $segments[0] );
+		for ( $try = 0; $try < 10; $try++ ) {
+			if ( add_option( $name, time(), '', 'no' ) ) {
+				return $name;
+			}
+			wp_cache_delete( $name, 'options' );
+			wp_cache_delete( 'notoptions', 'options' );
+			wp_cache_delete( 'alloptions', 'options' );
+			$held = (int) get_option( $name );
+			if ( $held && time() - $held > 30 ) {
+				delete_option( $name );
+				continue;
+			}
+			usleep( 200000 );
+		}
+		return false;
+	}
+
+	/**
+	 * Lets go of a folder lock.
+	 *
+	 * @param string $name Name returned by acquire_lock().
+	 * @return void
+	 */
+	public static function release_lock( $name ) {
+		delete_option( $name );
+	}
+
+	/**
 	 * Checks a folder and slug without writing anything.
 	 *
 	 * @param mixed  $parent_path Folder path (`resources`, `resources/guides`).
@@ -223,6 +338,10 @@ class Citecue_Page_Folders {
 		$segments = self::segments( $parent_path );
 		if ( null === $segments ) {
 			return new WP_Error( 'citecue_bad_parent_path', __( 'parent_path must be bare slug segments, such as resources or resources/guides.', 'citecue-ai-auto-fix' ), array( 'status' => 400 ) );
+		}
+
+		if ( $segments && self::is_reserved_prefix( $segments[0] ) ) {
+			return new WP_Error( 'citecue_folder_conflict', __( 'This folder path is already used by other content on the site.', 'citecue-ai-auto-fix' ), array( 'status' => 409 ) );
 		}
 
 		$resolved = self::resolve( $segments );
@@ -241,6 +360,13 @@ class Citecue_Page_Folders {
 		} else {
 			$unique = self::unique_slug( $slug, $resolved['parent_id'] );
 		}
+		if ( $segments && '' !== $unique ) {
+			// A post served at the child URL would be shadowed by the new page.
+			$folder = implode( '/', $segments );
+			for ( $n = 2; $n < 200 && self::other_post_at( $folder . '/' . $unique ) > 0; $n++ ) {
+				$unique = $slug . '-' . $n;
+			}
+		}
 
 		return array(
 			'parent_id' => $resolved['parent_id'],
@@ -254,9 +380,11 @@ class Citecue_Page_Folders {
 	 *
 	 * @param array $plan   Result of plan().
 	 * @param int   $author Author for the folder pages.
-	 * @return int|WP_Error The deepest folder's page ID (0 for the top level).
+	 * @param int[] $created Filled with the IDs of the levels this call created.
+	 * @return int|WP_Error The deepest folder's page ID (0 for the top level). On an error the levels already created are removed.
 	 */
-	public static function create( array $plan, $author ) {
+	public static function create( array $plan, $author, &$created = array() ) {
+		$created   = array();
 		$parent_id = (int) $plan['parent_id'];
 		foreach ( $plan['missing'] as $segment ) {
 			$id = wp_insert_post(
@@ -271,13 +399,28 @@ class Citecue_Page_Folders {
 				true
 			);
 			if ( is_wp_error( $id ) ) {
+				self::remove( $created );
+				$created = array();
 				$id->add_data( array( 'status' => 500 ) );
 				return $id;
 			}
+			$created[] = (int) $id;
 			update_post_meta( $id, '_citecue_folder', 1 );
 			$parent_id = (int) $id;
 		}
 		return $parent_id;
+	}
+
+	/**
+	 * Deletes folder levels a request created, deepest first.
+	 *
+	 * @param int[] $ids Page IDs in creation order.
+	 * @return void
+	 */
+	public static function remove( array $ids ) {
+		foreach ( array_reverse( $ids ) as $id ) {
+			wp_delete_post( (int) $id, true );
+		}
 	}
 
 	/**

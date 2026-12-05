@@ -399,9 +399,6 @@ class Test_Citecue_Page_Folders extends Citecue_Test_Case {
 	 * @return void
 	 */
 	public function test_slug_check_reports_a_folder_conflict() {
-		$term = wp_insert_term( 'resources', 'category' );
-		$this->assertNotWPError( $term );
-
 		$data = $this->post(
 			'/slug-check',
 			array(
@@ -409,7 +406,8 @@ class Test_Citecue_Page_Folders extends Citecue_Test_Case {
 				'slug'        => 'faq',
 			)
 		)->get_data();
-		$this->assertTrue( $data['ok'], 'category/resources is not a page path but the category base is not a folder either' );
+		$this->assertFalse( $data['ok'], 'the category base is not a folder' );
+		$this->assertSame( 'folder_conflict', $data['error'] );
 
 		self::factory()->post->create(
 			array(
@@ -481,5 +479,174 @@ class Test_Citecue_Page_Folders extends Citecue_Test_Case {
 
 		$report = $this->plugin->reporter->build( get_post( $data['post_id'] ) );
 		$this->assertSame( 'https://example.org/resources/what-is-acme/', $report['permalink'] );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_post_permalink_front_is_a_folder_conflict() {
+		$this->set_permalink_structure( '/blog/%postname%/' );
+		$count = count( $this->page_ids() );
+
+		$check = $this->post(
+			'/slug-check',
+			array(
+				'parent_path' => 'blog',
+				'slug'        => 'faq',
+			)
+		)->get_data();
+		$this->assertSame( 'folder_conflict', $check['error'] );
+
+		$response = $this->push( array( 'parent_path' => 'blog' ) );
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( 'citecue_folder_conflict', $response->get_data()['code'] );
+		$this->assertCount( $count, $this->page_ids() );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_top_level_post_slug_does_not_affect_another_folder() {
+		self::factory()->post->create(
+			array(
+				'post_type'   => 'post',
+				'post_status' => 'publish',
+				'post_name'   => 'faq',
+			)
+		);
+
+		$data = $this->post(
+			'/slug-check',
+			array(
+				'parent_path' => 'resources',
+				'slug'        => 'faq',
+			)
+		)->get_data();
+
+		$this->assertSame(
+			array(
+				'ok'   => true,
+				'slug' => 'faq',
+			),
+			$data
+		);
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_custom_post_type_slug_is_a_folder_conflict() {
+		register_post_type(
+			'cc_guide',
+			array(
+				'public'  => true,
+				'rewrite' => array( 'slug' => 'guides' ),
+			)
+		);
+		$this->set_permalink_structure( '/%postname%/' );
+		$count = count( $this->page_ids() );
+
+		$check = $this->post(
+			'/slug-check',
+			array(
+				'parent_path' => 'guides',
+				'slug'        => 'faq',
+			)
+		)->get_data();
+		$this->assertSame( 'folder_conflict', $check['error'] );
+
+		$response = $this->push( array( 'parent_path' => 'guides' ) );
+		unregister_post_type( 'cc_guide' );
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( 'citecue_folder_conflict', $response->get_data()['code'] );
+		$this->assertCount( $count, $this->page_ids() );
+	}
+
+	/**
+	 * A post that the permalink structure puts at the child URL takes the slug.
+	 *
+	 * @return void
+	 */
+	public function test_a_post_at_the_child_url_takes_the_slug() {
+		$this->set_permalink_structure( '/%category%/%postname%/' );
+		$term = self::factory()->category->create( array( 'slug' => 'resources' ) );
+		$post = self::factory()->post->create(
+			array(
+				'post_type'     => 'post',
+				'post_status'   => 'publish',
+				'post_name'     => 'faq',
+				'post_category' => array( $term ),
+			)
+		);
+		$this->assertSame( home_url( '/resources/faq/' ), get_permalink( $post ), 'fixture: the post lives at the child URL' );
+
+		$check = $this->post(
+			'/slug-check',
+			array(
+				'parent_path' => 'resources',
+				'slug'        => 'faq',
+			)
+		)->get_data();
+		$this->assertTrue( $check['ok'] );
+		$this->assertSame( 'faq-2', $check['slug'] );
+
+		$count    = count( $this->page_ids() );
+		$response = $this->push(
+			array(
+				'parent_path' => 'resources',
+				'slug'        => 'faq',
+			)
+		);
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( 'citecue_slug_taken', $response->get_data()['code'] );
+		$this->assertCount( $count, $this->page_ids() );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_held_folder_lock_returns_a_retryable_busy_error() {
+		add_option( 'citecue_folder_lock_' . md5( 'resources' ), time(), '', 'no' );
+		$count = count( $this->page_ids() );
+
+		$response = $this->push( array( 'parent_path' => 'resources/guides' ) );
+
+		$this->assertSame( 503, $response->get_status() );
+		$this->assertSame( 'citecue_busy', $response->get_data()['code'] );
+		$this->assertCount( $count, $this->page_ids() );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_stale_folder_lock_is_taken_over_and_released() {
+		add_option( 'citecue_folder_lock_' . md5( 'resources' ), time() - 120, '', 'no' );
+
+		$response = $this->push( array( 'parent_path' => 'resources' ) );
+
+		$this->assertSame( 201, $response->get_status() );
+		$this->assertFalse( get_option( 'citecue_folder_lock_' . md5( 'resources' ) ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_failed_child_insert_removes_the_folders_it_created() {
+		add_filter(
+			'wp_insert_post_empty_content',
+			function ( $is_empty, $postarr ) {
+				return 'what-is-acme' === $postarr['post_name'] ? true : $is_empty;
+			},
+			10,
+			2
+		);
+		$count = count( $this->page_ids() );
+
+		$response = $this->push( array( 'parent_path' => 'resources/guides' ) );
+
+		$this->assertGreaterThanOrEqual( 400, $response->get_status() );
+		$this->assertCount( $count, $this->page_ids() );
+		$this->assertNull( get_page_by_path( 'resources', OBJECT, 'page' ) );
+		$this->assertFalse( get_option( 'citecue_folder_lock_' . md5( 'resources' ) ) );
 	}
 }
