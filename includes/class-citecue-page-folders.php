@@ -436,6 +436,10 @@ class Citecue_Page_Folders {
 			return '';
 		}
 		if ( 'page' === $post->post_type && in_array( $post->post_status, array( 'draft', 'pending', 'auto-draft' ), true ) ) {
+			// An admin-only helper: REST pushes run without wp-admin loaded.
+			if ( ! function_exists( 'get_sample_permalink' ) ) {
+				require_once ABSPATH . 'wp-admin/includes/post.php';
+			}
 			list( $template, $name ) = get_sample_permalink( $post );
 			if ( false !== strpos( $template, '%pagename%' ) && '' !== (string) $name ) {
 				return str_replace( '%pagename%', $name, $template );
