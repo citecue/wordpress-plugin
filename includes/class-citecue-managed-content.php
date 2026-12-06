@@ -656,7 +656,7 @@ class Citecue_Managed_Content {
 			'ownership_valid'  => self::owns( $post, $managed ),
 			'post_id'          => $post->ID,
 			'status'           => get_post_status( $post ),
-			'permalink'        => get_permalink( $post ),
+			'permalink'        => Citecue_Page_Folders::reported_permalink( $post ),
 			'edit_link'        => admin_url( 'post.php?post=' . $post->ID . '&action=edit' ),
 			'seq'              => $this->plugin->reporter->current_seq( $post->ID ),
 		);

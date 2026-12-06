@@ -628,6 +628,9 @@ class Citecue_Status_Reporter {
 		);
 		if ( 'publish' === $status ) {
 			$report['permalink'] = (string) get_permalink( $post );
+		} elseif ( 'deleted' !== $status && 'page' === $post->post_type && $post->post_parent > 0 ) {
+			// A draft page in a folder: the pretty address it will have.
+			$report['permalink'] = Citecue_Page_Folders::reported_permalink( $post );
 		}
 		if ( 'deleted' !== $status ) {
 			$report['edited'] = self::content_edited( $post );

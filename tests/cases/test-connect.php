@@ -307,6 +307,40 @@ class Test_Citecue_Connect extends Citecue_Test_Case {
 	}
 
 	/**
+	 * CiteCue asks for the capabilities again when it could not start work the
+	 * claim owed (its default-folder job): the claim is not marked as having
+	 * sent them, so the self-refresh is scheduled on the next load.
+	 *
+	 * @return void
+	 */
+	public function test_a_claim_that_asks_for_a_refresh_schedules_one() {
+		wp_clear_scheduled_hook( Citecue_Connect::REFRESH_HOOK );
+		$this->http->queue( 'connect', 200, $this->claim_payload( array( 'refreshCapabilities' => true ) ) );
+
+		$this->assertIsArray( $this->connect->claim( 'one-time-code' ) );
+		$this->assertSame( '', $this->plugin->settings->get( 'capabilities_sent_version' ) );
+
+		$this->plugin->connect->maybe_schedule_capability_refresh();
+		$this->assertNotFalse( wp_next_scheduled( Citecue_Connect::REFRESH_HOOK ) );
+	}
+
+	/**
+	 * A plain claim marks the capabilities as sent: no refresh follows.
+	 *
+	 * @return void
+	 */
+	public function test_a_plain_claim_schedules_no_refresh() {
+		wp_clear_scheduled_hook( Citecue_Connect::REFRESH_HOOK );
+		$this->http->queue( 'connect', 200, $this->claim_payload() );
+
+		$this->connect->claim( 'one-time-code' );
+		$this->assertSame( CITECUE_VERSION, $this->plugin->settings->get( 'capabilities_sent_version' ) );
+
+		$this->plugin->connect->maybe_schedule_capability_refresh();
+		$this->assertFalse( wp_next_scheduled( Citecue_Connect::REFRESH_HOOK ) );
+	}
+
+	/**
 	 * The claim carries `publish_live` as a flat boolean beside the others,
 	 * and sends it as false rather than omitting it when the cap is below
 	 * Published — absence and false both mean NO to CiteCue.
