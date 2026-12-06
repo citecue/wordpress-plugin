@@ -196,8 +196,10 @@ class Citecue_Connect {
 			// actually sent, so the two can never drift apart here.
 			'capabilities_reported'     => $settings->active_delivery_capabilities(),
 			// The claim carried the full map, so a self-refresh has nothing
-			// left to send until the version or the map changes.
-			'capabilities_sent_version' => CITECUE_VERSION,
+			// left to send until the version or the map changes. Unless
+			// CiteCue asks for it again: left unsent, the next load schedules
+			// the refresh.
+			'capabilities_sent_version' => empty( $result['refreshCapabilities'] ) ? CITECUE_VERSION : '',
 			'capabilities_sent_hash'    => self::capabilities_hash( $capabilities ),
 		);
 

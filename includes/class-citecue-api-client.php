@@ -199,6 +199,12 @@ class Citecue_Api_Client {
 			$connection['ingest'] = (bool) $data['ingest'];
 		}
 
+		// CiteCue could not start work the claim owed it (the default-folder
+		// job): the caller re-sends the capabilities, which retries it.
+		if ( ! empty( $data['refreshCapabilities'] ) ) {
+			$connection['refreshCapabilities'] = true;
+		}
+
 		return $connection;
 	}
 
