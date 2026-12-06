@@ -150,8 +150,8 @@ class Test_Citecue_Page_Folders extends Citecue_Test_Case {
 	 * @return void
 	 */
 	public function test_an_update_never_changes_the_parent() {
-		$first = $this->push( array( 'parent_path' => 'resources' ) )->get_data()['post_id'];
-		$other = self::factory()->post->create(
+		$first  = $this->push( array( 'parent_path' => 'resources' ) )->get_data()['post_id'];
+		$other  = self::factory()->post->create(
 			array(
 				'post_type'   => 'page',
 				'post_status' => 'publish',

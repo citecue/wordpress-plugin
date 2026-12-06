@@ -185,16 +185,16 @@ class Citecue_Connect {
 		}
 
 		$update = array(
-			'api_key'               => $result['apiKey'],
-			'public_key'            => $result['publicKey'],
-			'project_domain'        => $result['domain'],
+			'api_key'                   => $result['apiKey'],
+			'public_key'                => $result['publicKey'],
+			'project_domain'            => $result['domain'],
 			// Only after the exchange succeeded: a failed claim wrote nothing
 			// on CiteCue's side, so recording it here would silence the
 			// reconnect prompt for a capability the app never learned about.
-			'seo_head_reported'     => $seo_head,
+			'seo_head_reported'         => $seo_head,
 			// Same rule, for the set as a whole. Recorded from the map that was
 			// actually sent, so the two can never drift apart here.
-			'capabilities_reported' => $settings->active_delivery_capabilities(),
+			'capabilities_reported'     => $settings->active_delivery_capabilities(),
 			// The claim carried the full map, so a self-refresh has nothing
 			// left to send until the version or the map changes.
 			'capabilities_sent_version' => CITECUE_VERSION,
@@ -338,20 +338,20 @@ class Citecue_Connect {
 				// flag — but sanitize() only runs once register_setting() has,
 				// and the empty value is what a write that bypasses the filter
 				// has to see. Either path must end up with no key.
-				'api_key'                 => '',
-				'api_key_clear'           => 1,
-				'public_key'              => '',
-				'project_domain'          => '',
-				'ingest_enabled'          => false,
+				'api_key'                   => '',
+				'api_key_clear'             => 1,
+				'public_key'                => '',
+				'project_domain'            => '',
+				'ingest_enabled'            => false,
 				// Back to "never reported": the next connection mints a new key
 				// with its own capabilities, and what the old one recorded says
 				// nothing about it.
-				'seo_head_reported'       => null,
-				'capabilities_reported'   => null,
+				'seo_head_reported'         => null,
+				'capabilities_reported'     => null,
 				'capabilities_sent_version' => '',
 				'capabilities_sent_hash'    => '',
 				// No connection, nothing to explain about its push channel.
-				'content_push_revoked_at' => 0,
+				'content_push_revoked_at'   => 0,
 			)
 		);
 

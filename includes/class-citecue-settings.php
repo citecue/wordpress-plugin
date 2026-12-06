@@ -52,26 +52,26 @@ class Citecue_Settings {
 	public static function defaults() {
 		return array(
 			// Connection.
-			'api_base'                => self::DEFAULT_API_BASE,
-			'api_key'                 => '',
-			'public_key'              => '',
-			'project_domain'          => '',
+			'api_base'                  => self::DEFAULT_API_BASE,
+			'api_key'                   => '',
+			'public_key'                => '',
+			'project_domain'            => '',
 			// Delivery.
-			'serve_enabled'           => true,
-			'llms_txt_enabled'        => true,
-			'seo_head_enabled'        => true,
+			'serve_enabled'             => true,
+			'llms_txt_enabled'          => true,
+			'seo_head_enabled'          => true,
 			// The value of seo_head_enabled last reported to CiteCue, or null
 			// if this site has never reported one. CiteCue records the
 			// capability on the API key at connect time and has no other way to
 			// learn it, so this is how the settings screen knows to ask for a
 			// reconnect — see needs_seo_head_reconnect().
-			'seo_head_reported'       => null,
+			'seo_head_reported'         => null,
 			// The capability names last reported to CiteCue, or null if this
 			// site has never reported any. Kept alongside seo_head_reported
 			// rather than replacing it: that one tracks a SETTING the customer
 			// can toggle, this one tracks what this BUILD of the plugin is able
 			// to do, and only one of them changes when the plugin updates.
-			'capabilities_reported'   => null,
+			'capabilities_reported'     => null,
 			// The plugin version and capability-map hash last SENT to CiteCue
 			// successfully (connect claim or self-refresh). Empty until then.
 			// Compared on load to decide whether to schedule a self-refresh —
@@ -79,19 +79,19 @@ class Citecue_Settings {
 			'capabilities_sent_version' => '',
 			'capabilities_sent_hash'    => '',
 			// Content ingest (CiteCue -> WordPress post creation).
-			'ingest_enabled'          => false,
+			'ingest_enabled'            => false,
 			// When CiteCue was last found to hold no signing secret for this
 			// site while pushes were still switched on here, so the settings
 			// screen can say why the toggle moved. 0 when that has not
 			// happened, or since been resolved.
-			'content_push_revoked_at' => 0,
-			'ingest_secret'           => '',
+			'content_push_revoked_at'   => 0,
+			'ingest_secret'             => '',
 			// The most visible a push may become. Published since 1.5.1: CiteCue
 			// asks for a live post only when someone there chose to publish, so
 			// holding it as a draft here made Publish look broken.
-			'ingest_post_status'      => 'publish',
-			'ingest_post_type'        => 'post',
-			'ingest_author'           => 0,
+			'ingest_post_status'        => 'publish',
+			'ingest_post_type'          => 'post',
+			'ingest_author'             => 0,
 		);
 	}
 

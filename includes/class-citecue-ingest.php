@@ -438,8 +438,8 @@ class Citecue_Ingest {
 				if ( $existing_id ) {
 					$postarr['ID'] = $existing_id;
 				}
-					$created_folders = array();
-					if ( $folder_plan ) {
+				$created_folders = array();
+				if ( $folder_plan ) {
 					$parent_id = Citecue_Page_Folders::create( $folder_plan, $postarr['post_author'], $created_folders );
 					if ( is_wp_error( $parent_id ) ) {
 						return $parent_id;

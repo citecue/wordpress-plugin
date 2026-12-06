@@ -8,6 +8,9 @@
  * @package Citecue
  */
 
+/**
+ * Serving of folder pages under a draft parent.
+ */
 class Test_Citecue_Page_Folders_Serving extends Citecue_Test_Case {
 
 	/**
