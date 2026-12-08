@@ -327,6 +327,14 @@ class Citecue_Managed_Content {
 				$wpdb->query( 'ROLLBACK' );
 				$this->discard_rolled_back_cache();
 			} else {
+				if ( self::$writing ) {
+					// WordPress 7.2 sets the written page in the object cache even
+					// while additions are suspended; drop it so a persistent cache
+					// never serves state this transaction has not committed.
+					$written = (int) $result->get_data()['post_id'];
+					wp_cache_delete( $written, 'posts' );
+					wp_cache_delete( $written, 'post_meta' );
+				}
 				// If the connection was lost, wpdb sent COMMIT again on a new one,
 				// where it succeeds without committing anything. Only a stored
 				// receipt says this command was applied.

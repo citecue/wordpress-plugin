@@ -186,6 +186,7 @@ The plugin folder is now citecue-ai-auto-fix. If you installed 1.0.0 by uploadin
 * A folder that WordPress already uses for posts, categories or another content type is refused, so CiteCue never takes over one of your addresses.
 * Works when WordPress is installed under a path, such as example.com/blog.
 * CiteCue learns about the new folder support as soon as the plugin is updated; you do not need to reconnect.
+* Works with WordPress 7.2: on sites with a persistent object cache, a page CiteCue Autopilot is still saving is never served from the cache before it is saved.
 
 = 1.6.1 =
 * If the database connection drops while CiteCue Autopilot is publishing a page, the plugin no longer reports a page the database did not keep. It answers with an error that CiteCue can safely retry.
