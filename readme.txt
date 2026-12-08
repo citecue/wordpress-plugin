@@ -4,7 +4,7 @@ Tags: ai, ai-crawlers, gptbot, ai-seo, woocommerce
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.6.1
+Stable tag: 1.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -142,6 +142,9 @@ Yes. Store pages (cart, checkout, account, all WooCommerce endpoints) are never 
 
 == Upgrade Notice ==
 
+= 1.7.0 =
+CiteCue can publish answer pages inside a folder you choose in CiteCue, such as /answers/. Nothing to reconfigure.
+
 = 1.6.1 =
 Makes CiteCue Autopilot publishing safer when the database connection drops while a page is being saved. Nothing to reconfigure.
 
@@ -176,6 +179,13 @@ Adds enriched page metadata for live pages. Existing connections need one reconn
 The plugin folder is now citecue-ai-auto-fix. If you installed 1.0.0 by uploading the zip from GitHub, delete the old citecue folder after updating — your settings and connection are stored in the database and carry over untouched.
 
 == Changelog ==
+
+= 1.7.0 =
+* New: CiteCue can publish answer pages inside a folder you choose in CiteCue, such as /answers/. A folder page that already exists is used as it is; a missing one is created as a draft, so it never shows on your site or in your menus.
+* If a page with the same name already sits in the folder, the new page gets a numbered address instead of replacing it.
+* A folder that WordPress already uses for posts, categories or another content type is refused, so CiteCue never takes over one of your addresses.
+* Works when WordPress is installed under a path, such as example.com/blog.
+* CiteCue learns about the new folder support as soon as the plugin is updated; you do not need to reconnect.
 
 = 1.6.1 =
 * If the database connection drops while CiteCue Autopilot is publishing a page, the plugin no longer reports a page the database did not keep. It answers with an error that CiteCue can safely retry.
