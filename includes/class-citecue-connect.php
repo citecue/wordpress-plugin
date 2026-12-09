@@ -63,6 +63,16 @@ class Citecue_Connect {
 	const VERIFY_MARKER = 'llms-txt';
 
 	/**
+	 * Single cron event that re-sends the declared capabilities.
+	 */
+	const REFRESH_HOOK = 'citecue_refresh_capabilities';
+
+	/**
+	 * Option holding the failed-attempt count (drives the backoff).
+	 */
+	const REFRESH_ATTEMPTS_OPTION = 'citecue_capabilities_refresh_attempts';
+
+	/**
 	 * Plugin container.
 	 *
 	 * @var Citecue_Plugin
@@ -175,16 +185,22 @@ class Citecue_Connect {
 		}
 
 		$update = array(
-			'api_key'               => $result['apiKey'],
-			'public_key'            => $result['publicKey'],
-			'project_domain'        => $result['domain'],
+			'api_key'                   => $result['apiKey'],
+			'public_key'                => $result['publicKey'],
+			'project_domain'            => $result['domain'],
 			// Only after the exchange succeeded: a failed claim wrote nothing
 			// on CiteCue's side, so recording it here would silence the
 			// reconnect prompt for a capability the app never learned about.
-			'seo_head_reported'     => $seo_head,
+			'seo_head_reported'         => $seo_head,
 			// Same rule, for the set as a whole. Recorded from the map that was
 			// actually sent, so the two can never drift apart here.
-			'capabilities_reported' => $settings->active_delivery_capabilities(),
+			'capabilities_reported'     => $settings->active_delivery_capabilities(),
+			// The claim carried the full map, so a self-refresh has nothing
+			// left to send until the version or the map changes. Unless
+			// CiteCue asks for it again: left unsent, the next load schedules
+			// the refresh.
+			'capabilities_sent_version' => empty( $result['refreshCapabilities'] ) ? CITECUE_VERSION : '',
+			'capabilities_sent_hash'    => self::capabilities_hash( $capabilities ),
 		);
 
 		// CiteCue's connect screen is where the customer is told that content
@@ -225,6 +241,88 @@ class Citecue_Connect {
 	}
 
 	/**
+	 * Stable hash of a declared capability map (key order cannot change it).
+	 *
+	 * @param array $capabilities Declared map.
+	 * @return string
+	 */
+	public static function capabilities_hash( array $capabilities ) {
+		ksort( $capabilities );
+		return md5( (string) wp_json_encode( $capabilities ) );
+	}
+
+	/**
+	 * Schedules ONE single cron event to re-send the capabilities when the
+	 * plugin version or the declared map differs from what was last sent.
+	 * Never does the HTTP call itself: this runs on every load, front end
+	 * included. Only for a connected site.
+	 *
+	 * @return void
+	 */
+	public function maybe_schedule_capability_refresh() {
+		$settings = $this->plugin->settings;
+		if ( ! $settings->is_connected() || '' === (string) $settings->get( 'api_key' ) ) {
+			return;
+		}
+		if ( wp_next_scheduled( self::REFRESH_HOOK ) ) {
+			return;
+		}
+		if ( $this->capabilities_current() ) {
+			return;
+		}
+		wp_schedule_single_event( time(), self::REFRESH_HOOK );
+	}
+
+	/**
+	 * Whether CiteCue already has this version and map.
+	 *
+	 * @return bool
+	 */
+	private function capabilities_current() {
+		$settings = $this->plugin->settings;
+		return (string) $settings->get( 'capabilities_sent_version' ) === CITECUE_VERSION
+			&& (string) $settings->get( 'capabilities_sent_hash' ) === self::capabilities_hash( $settings->declared_capabilities() );
+	}
+
+	/**
+	 * Cron handler: POSTs the declared map. 2xx stores version + hash and
+	 * resets the attempt count; anything else reschedules with a 1h, 6h,
+	 * then 24h backoff.
+	 *
+	 * @return void
+	 */
+	public function refresh_capabilities() {
+		$settings = $this->plugin->settings;
+		if ( ! $settings->is_connected() || '' === (string) $settings->get( 'api_key' ) ) {
+			return;
+		}
+		if ( $this->capabilities_current() ) {
+			delete_option( self::REFRESH_ATTEMPTS_OPTION );
+			return;
+		}
+
+		$capabilities = $settings->declared_capabilities();
+		$result       = $this->plugin->api->post_capabilities( $capabilities );
+
+		if ( ! is_wp_error( $result ) && $result['status'] >= 200 && $result['status'] < 300 ) {
+			$settings->update(
+				array(
+					'capabilities_sent_version' => CITECUE_VERSION,
+					'capabilities_sent_hash'    => self::capabilities_hash( $capabilities ),
+				)
+			);
+			delete_option( self::REFRESH_ATTEMPTS_OPTION );
+			return;
+		}
+
+		$attempts = (int) get_option( self::REFRESH_ATTEMPTS_OPTION, 0 ) + 1;
+		update_option( self::REFRESH_ATTEMPTS_OPTION, $attempts, false );
+		$delays = array( HOUR_IN_SECONDS, 6 * HOUR_IN_SECONDS, DAY_IN_SECONDS );
+		$delay  = $delays[ min( $attempts, count( $delays ) ) - 1 ];
+		wp_schedule_single_event( time() + $delay, self::REFRESH_HOOK );
+	}
+
+	/**
 	 * Undoes a connection locally: forgets the credentials so the settings
 	 * screen returns to its "not connected" state.
 	 *
@@ -242,18 +340,20 @@ class Citecue_Connect {
 				// flag — but sanitize() only runs once register_setting() has,
 				// and the empty value is what a write that bypasses the filter
 				// has to see. Either path must end up with no key.
-				'api_key'                 => '',
-				'api_key_clear'           => 1,
-				'public_key'              => '',
-				'project_domain'          => '',
-				'ingest_enabled'          => false,
+				'api_key'                   => '',
+				'api_key_clear'             => 1,
+				'public_key'                => '',
+				'project_domain'            => '',
+				'ingest_enabled'            => false,
 				// Back to "never reported": the next connection mints a new key
 				// with its own capabilities, and what the old one recorded says
 				// nothing about it.
-				'seo_head_reported'       => null,
-				'capabilities_reported'   => null,
+				'seo_head_reported'         => null,
+				'capabilities_reported'     => null,
+				'capabilities_sent_version' => '',
+				'capabilities_sent_hash'    => '',
 				// No connection, nothing to explain about its push channel.
-				'content_push_revoked_at' => 0,
+				'content_push_revoked_at'   => 0,
 			)
 		);
 

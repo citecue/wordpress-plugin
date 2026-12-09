@@ -187,6 +187,9 @@ class Citecue_Http_Mock {
 	 * @return string
 	 */
 	private static function classify( $url ) {
+		if ( false !== strpos( $url, '/api/delivery/v2/connect/capabilities' ) ) {
+			return 'capabilities';
+		}
 		if ( false !== strpos( $url, '/api/delivery/v2/connect/claim' ) ) {
 			return 'connect';
 		}
