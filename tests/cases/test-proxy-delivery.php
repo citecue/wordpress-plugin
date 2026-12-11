@@ -341,4 +341,67 @@ class Test_Citecue_Proxy_Delivery extends Citecue_Test_Case {
 		$this->proxy()->decide();
 		$this->assertSame( 1, $this->http->last( 'page' )['args']['timeout'] );
 	}
+	/** @return void */
+	public function test_204_move_evicts_stale_body_and_preserves_query() {
+		update_option( 'home', 'https://example.org' );
+		$this->url = $this->fake_crawler_request( '/old-copy/?x=1&x=2' );
+		$this->prime_page_cache( $this->url, 'old' );
+		$this->http->queue( 'page', 204, '', array( 'x-citecue-moved' => home_url( '/new/?a=b' ) ) );
+		$decision = $this->proxy()->decide();
+		$this->assertFalse( $decision['serve'] );
+		$this->assertSame( home_url( '/new/?a=b&x=1&x=2' ), $decision['redirect'] );
+		$this->assertNull( $this->plugin->cache->get_page( $this->url ) );
+		$this->assertFalse( $this->plugin->cache->is_recent_miss( $this->url ) );
+		$this->assertStringContainsString( 'mv=1', $this->http->last( 'page' )['url'] );
+		$this->assertSame( 0, $this->http->last( 'page' )['args']['redirection'] );
+	}
+
+	/** @return void */
+	public function test_204_without_safe_target_evicts_body_and_does_not_negative_cache() {
+		$this->prime_page_cache( $this->url, 'old' );
+		$this->http->queue( 'page', 204, '', array( 'x-citecue-moved' => 'https://attacker.example/' ) );
+		$this->http->queue_error( 'page' );
+		$this->assertPassedThrough( 'moved', $this->proxy()->decide() );
+		$this->assertNull( $this->plugin->cache->get_page( $this->url ) );
+		$this->assertFalse( $this->plugin->cache->is_recent_miss( $this->url ) );
+		$this->assertPassedThrough( 'transport-error', $this->proxy()->decide() );
+	}
+
+	/** @return void */
+	public function test_delivery_move_header_cannot_redirect_a_real_page() {
+		update_option( 'home', 'https://example.org' );
+		$this->fake_crawler_request( '/hello-world/' );
+		$this->assertFalse( is_404() );
+		$this->http->queue( 'page', 204, '', array( 'x-citecue-moved' => home_url( '/new/' ) ) );
+		$this->assertArrayNotHasKey( 'redirect', $this->proxy()->decide() );
+	}
+	/** @return void */
+	public function test_head_crawler_move_and_duplicate_header() {
+		update_option( 'home', 'https://example.org' );
+		$this->fake_crawler_request( '/missing/' );
+		$_SERVER['REQUEST_METHOD'] = 'HEAD';
+		$this->http->queue( 'page', 204, '', array( 'x-citecue-moved' => home_url( '/new/' ) ) );
+		$this->http->queue( 'page', 204, '', array( 'x-citecue-moved' => array( home_url( '/new/' ), home_url( '/another/' ) ) ) );
+		$this->assertSame( home_url( '/new/' ), $this->proxy()->decide()['redirect'] );
+		$this->assertArrayNotHasKey( 'redirect', $this->proxy()->decide() );
+	}
+	/** @return void */
+	public function test_move_protocol_requires_both_declared_capabilities() {
+		foreach ( array( array( 'page_move' => true ), array( 'page_folders' => true ) ) as $map ) {
+			$settings = new class( $map ) extends Citecue_Settings {
+				/** @var array Declared capability map. */
+				private $map;
+				public function __construct( $map ) {
+					$this->map = $map;
+				}
+				public function declared_capabilities() {
+					return $this->map;
+				}
+			};
+			$client   = new Citecue_Api_Client( $settings );
+			$this->http->queue( 'page', 204, '', array( 'x-citecue-moved' => 'https://example.org/new/' ) );
+			$this->assertSame( '', $client->get_page( $this->url, 'GPTBot' )['moved'] );
+			$this->assertStringNotContainsString( 'mv=', $this->http->last( 'page' )['url'] );
+		}
+	}
 }

@@ -10,6 +10,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-citecue-page-redirects.php';
+
 /**
  * Plugin container.
  */

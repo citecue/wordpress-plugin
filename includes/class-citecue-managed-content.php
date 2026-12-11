@@ -183,7 +183,7 @@ class Citecue_Managed_Content {
 	public function owner_write( $post_id ) {
 		// The command's own page. A page it is creating has no ownership record
 		// yet, so the check below lets that one through.
-		if ( ( self::$writing && self::$target === (int) $post_id ) || isset( self::$owner_locks[ $post_id ] ) ) {
+		if ( Citecue_Page_Move::is_moving( $post_id ) || ( self::$writing && self::$target === (int) $post_id ) || isset( self::$owner_locks[ $post_id ] ) ) {
 			return;
 		}
 		$managed = get_post_meta( $post_id, '_citecue_managed', true );
@@ -630,7 +630,7 @@ class Citecue_Managed_Content {
 	 * @param WP_Post $post Post.
 	 * @return string
 	 */
-	private static function post_fingerprint( $post ) {
+	public static function post_fingerprint( $post ) {
 		return hash( 'sha256', wp_json_encode( array( $post->post_content, $post->post_title, $post->post_excerpt, $post->post_status, $post->post_name, $post->post_password ) ) );
 	}
 

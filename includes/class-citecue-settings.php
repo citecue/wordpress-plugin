@@ -442,6 +442,7 @@ class Citecue_Settings {
 			// active_delivery_capabilities() and never triggers the Reconnect
 			// notice.
 			'page_folders'        => true,
+			'page_move'           => true,
 		);
 	}
 
