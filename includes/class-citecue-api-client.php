@@ -85,14 +85,15 @@ class Citecue_Api_Client {
 	 * @param string $url     Full URL.
 	 * @param array  $headers Request headers.
 	 * @param int    $timeout Timeout in seconds.
+	 * @param int    $redirects Allowed redirects.
 	 * @return array|WP_Error {status:int, body:string, headers:CaseInsensitiveDictionary|array}
 	 */
-	private function get( $url, array $headers, $timeout ) {
+	private function get( $url, array $headers, $timeout, $redirects = 2 ) {
 		$response = wp_remote_get(
 			$url,
 			array(
 				'timeout'     => $timeout,
-				'redirection' => 2,
+				'redirection' => $redirects,
 				'user-agent'  => 'CiteCue-WordPress/' . CITECUE_VERSION . ' (+' . home_url( '/' ) . ')',
 				'headers'     => $headers,
 			)
@@ -319,18 +320,25 @@ class Citecue_Api_Client {
 			$this->settings->api_base() . '/api/delivery/v2/page'
 		);
 
+		$capabilities = $this->settings->declared_capabilities();
+		$moves        = ! empty( $capabilities['page_move'] ) && ! empty( $capabilities['page_folders'] );
+		if ( $moves ) {
+			$endpoint = add_query_arg( 'mv', 1, $endpoint );
+		}
+
 		$headers = $this->auth_headers();
 		if ( '' !== $etag ) {
 			$headers['If-None-Match'] = $etag;
 		}
 
-		$result = $this->get( $endpoint, $headers, $this->serve_timeout() );
+		$result = $this->get( $endpoint, $headers, $this->serve_timeout(), 0 );
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
 
 		$response_headers = $result['headers'];
 		return array(
+			'moved'  => $moves && isset( $response_headers['x-citecue-moved'] ) && is_string( $response_headers['x-citecue-moved'] ) ? $response_headers['x-citecue-moved'] : '',
 			'status' => $result['status'],
 			'body'   => $result['body'],
 			'etag'   => isset( $response_headers['etag'] ) ? (string) $response_headers['etag'] : '',

@@ -83,9 +83,10 @@ $wpdb->query(
 );
 $wpdb->query(
 	$wpdb->prepare(
-		"DELETE FROM {$wpdb->postmeta} WHERE meta_key LIKE %s OR meta_key LIKE %s OR meta_key = %s",
+		"DELETE FROM {$wpdb->postmeta} WHERE meta_key LIKE %s OR meta_key LIKE %s OR meta_key LIKE %s OR meta_key = %s",
 		$wpdb->esc_like( '_citecue_report_' ) . '%',
 		$wpdb->esc_like( '_citecue_reported_' ) . '%',
+		$wpdb->esc_like( '_citecue_move_' ) . '%',
 		'_citecue_managed'
 	)
 );

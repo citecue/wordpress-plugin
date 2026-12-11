@@ -165,6 +165,16 @@ class Citecue_Cache {
 	}
 
 	/**
+	 * Removes a previous negative delivery lookup.
+	 *
+	 * @param string $url Absolute page URL.
+	 * @return void
+	 */
+	public function delete_miss( $url ) {
+		delete_transient( 'citecue_ms_' . md5( $this->salt() . '|' . self::normalize_url( $url ) ) );
+	}
+
+	/**
 	 * Records a miss so repeated crawler hits on the same unoptimized URL
 	 * skip the API for a minute.
 	 *
