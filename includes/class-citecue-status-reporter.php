@@ -139,6 +139,16 @@ class Citecue_Status_Reporter {
 	}
 
 	/**
+	 * Allocates a durable move sequence, even without a reporting source.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return int
+	 */
+	public function move_seq( $post_id ) {
+		return $this->increment_meta( $post_id, self::META_SEQ );
+	}
+
+	/**
 	 * Whether anything waits to be reported: a pending mark or a stored delete
 	 * report.
 	 *
@@ -402,10 +412,11 @@ class Citecue_Status_Reporter {
 	 * the catch-up flag and any site-wide hold, so a new change goes out at the
 	 * next run even if an older one was backing off.
 	 *
-	 * @param int $post_id Post ID.
+	 * @param int  $post_id Post ID.
+	 * @param bool $schedule Whether to schedule after marking.
 	 * @return void
 	 */
-	public function mark( $post_id ) {
+	public function mark( $post_id, $schedule = true ) {
 		$post_id = (int) $post_id;
 
 		// The generation first: a drain finishing between the two steps then
@@ -421,7 +432,9 @@ class Citecue_Status_Reporter {
 		// A fresh change is worth one try even during an outage hold.
 		delete_option( self::SITE_NOT_BEFORE );
 
-		$this->schedule_drain_now();
+		if ( $schedule ) {
+			$this->schedule_drain_now();
+		}
 	}
 
 	/**
@@ -431,7 +444,7 @@ class Citecue_Status_Reporter {
 	 *
 	 * @return void
 	 */
-	private function schedule_drain_now() {
+	public function schedule_drain_now() {
 		$now  = $this->now();
 		$next = wp_next_scheduled( self::DRAIN_HOOK );
 
@@ -628,7 +641,7 @@ class Citecue_Status_Reporter {
 		);
 		if ( 'publish' === $status ) {
 			$report['permalink'] = (string) get_permalink( $post );
-		} elseif ( 'deleted' !== $status && 'page' === $post->post_type && $post->post_parent > 0 ) {
+		} elseif ( 'deleted' !== $status && 'page' === $post->post_type && ( $post->post_parent > 0 || get_post_meta( $post->ID, '_citecue_move_receipt', true ) ) ) {
 			// A draft page in a folder: the pretty address it will have.
 			$report['permalink'] = Citecue_Page_Folders::reported_permalink( $post );
 		}

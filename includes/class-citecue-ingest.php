@@ -40,6 +40,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-citecue-page-move.php';
+
 /**
  * Content ingest REST controller.
  */
@@ -71,6 +73,7 @@ class Citecue_Ingest {
 	 */
 	public function register() {
 		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
+		add_action( 'post_updated', array( 'Citecue_Page_Move', 'invalidate_receipt' ), 10, 3 );
 		( new Citecue_Managed_Content( $this->plugin, $this ) )->register();
 		add_action( 'wp_head', array( $this, 'output_meta_description' ), 1 );
 	}
@@ -81,6 +84,15 @@ class Citecue_Ingest {
 	 * @return void
 	 */
 	public function register_routes() {
+		register_rest_route(
+			self::REST_NAMESPACE,
+			'/move',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( new Citecue_Page_Move( $this->plugin ), 'handle' ),
+				'permission_callback' => array( $this, 'verify_request' ),
+			)
+		);
 		register_rest_route(
 			self::REST_NAMESPACE,
 			'/content',
@@ -282,8 +294,8 @@ class Citecue_Ingest {
 		// New pages in a folder plan and create folder levels: one request at a
 		// time per top-level folder, or two first pushes make two draft parents.
 		$folder_lock = null;
-		if ( isset( $params['parent_path'] ) && '' !== trim( (string) $params['parent_path'], '/' ) ) {
-			$folder_lock = Citecue_Page_Folders::acquire_lock( $params['parent_path'] );
+		if ( isset( $params['parent_path'] ) || 'page' === ( $params['type'] ?? $this->plugin->settings->get( 'ingest_post_type' ) ) ) {
+			$folder_lock = Citecue_Page_Folders::acquire_lock( $params['parent_path'] ?? '' );
 			if ( false === $folder_lock ) {
 				return new WP_Error( 'citecue_busy', 'busy', array( 'status' => 503 ) );
 			}

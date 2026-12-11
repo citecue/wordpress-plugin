@@ -21,6 +21,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Citecue_Page_Folders {
 
 	/**
+	 * Holder tokens for this request.
+	 *
+	 * @var array
+	 */
+	private static $holders = array();
+
+	/**
 	 * Splits a folder path into validated segments.
 	 *
 	 * @param mixed $path Bare segments joined by "/" (`resources/guides`), or empty.
@@ -194,16 +201,17 @@ class Citecue_Page_Folders {
 	 *
 	 * @param string $slug      Requested slug.
 	 * @param int    $parent_id Parent page ID (0 for the top level).
+	 * @param int    $exclude_id Existing page to exclude.
 	 * @return string
 	 */
-	public static function unique_slug( $slug, $parent_id ) {
+	public static function unique_slug( $slug, $parent_id, $exclude_id = 0 ) {
 		$slug = sanitize_title( $slug );
 		if ( '' === $slug ) {
 			return $slug;
 		}
 		$candidate = $slug;
 		for ( $n = 2; $n < 200; $n++ ) {
-			$unique = wp_unique_post_slug( $candidate, 0, 'publish', 'page', (int) $parent_id );
+			$unique = wp_unique_post_slug( $candidate, $exclude_id, 'publish', 'page', (int) $parent_id );
 			if ( $unique === $candidate && ! self::trash_holds( $candidate, $parent_id ) ) {
 				return $candidate;
 			}
@@ -298,19 +306,19 @@ class Citecue_Page_Folders {
 	 * @return string|false The lock's option name, or false when it stayed held.
 	 */
 	public static function acquire_lock( $path ) {
+		global $wpdb;
 		$segments = explode( '/', trim( (string) $path, '/' ) );
-		$name     = 'citecue_folder_lock_' . md5( (string) $segments[0] );
+		$name     = 'citecue_folder_lock_' . md5( $segments[0] );
+		$value    = time() . ':' . wp_generate_uuid4();
 		for ( $try = 0; $try < 10; $try++ ) {
-			if ( add_option( $name, time(), '', 'no' ) ) {
-				return $name;
+			$held = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) );
+			if ( null !== $held && time() - (int) $held > 30 ) {
+				$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", $name, $held ) );
 			}
-			wp_cache_delete( $name, 'options' );
-			wp_cache_delete( 'notoptions', 'options' );
-			wp_cache_delete( 'alloptions', 'options' );
-			$held = (int) get_option( $name );
-			if ( $held && time() - $held > 30 ) {
-				delete_option( $name );
-				continue;
+			if ( 1 === $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $name, $value ) ) ) {
+				self::$holders[ $name ] = $value;
+				wp_cache_delete( $name, 'options' );
+				return $name;
 			}
 			usleep( 200000 );
 		}
@@ -318,13 +326,29 @@ class Citecue_Page_Folders {
 	}
 
 	/**
-	 * Lets go of a folder lock.
+	 * Checks ownership directly against the database.
 	 *
-	 * @param string $name Name returned by acquire_lock().
+	 * @param string $name Lock name.
+	 * @return bool
+	 */
+	public static function owns_lock( $name ) {
+		global $wpdb;
+		return isset( self::$holders[ $name ] ) && self::$holders[ $name ] === $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s FOR UPDATE", $name ) );
+	}
+
+	/**
+	 * Releases only our own holder, never a replacement.
+	 *
+	 * @param string $name Lock name.
 	 * @return void
 	 */
 	public static function release_lock( $name ) {
-		delete_option( $name );
+		global $wpdb;
+		if ( isset( self::$holders[ $name ] ) ) {
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", $name, self::$holders[ $name ] ) );
+			unset( self::$holders[ $name ] );
+			wp_cache_delete( $name, 'options' );
+		}
 	}
 
 	/**
@@ -332,9 +356,10 @@ class Citecue_Page_Folders {
 	 *
 	 * @param mixed  $parent_path Folder path (`resources`, `resources/guides`).
 	 * @param string $slug        Requested slug.
+	 * @param int    $exclude_id  Existing page to exclude.
 	 * @return array|WP_Error `{ parent_id, missing, slug }`; WP_Error `citecue_folder_conflict` (409) or `citecue_bad_parent_path` (400).
 	 */
-	public static function plan( $parent_path, $slug ) {
+	public static function plan( $parent_path, $slug, $exclude_id = 0 ) {
 		$segments = self::segments( $parent_path );
 		if ( null === $segments ) {
 			return new WP_Error( 'citecue_bad_parent_path', __( 'parent_path must be bare slug segments, such as resources or resources/guides.', 'citecue-ai-auto-fix' ), array( 'status' => 400 ) );
@@ -358,7 +383,7 @@ class Citecue_Page_Folders {
 			// A parent that does not exist yet has no children: the slug is free.
 			$unique = $slug;
 		} else {
-			$unique = self::unique_slug( $slug, $resolved['parent_id'] );
+			$unique = self::unique_slug( $slug, $resolved['parent_id'], $exclude_id );
 		}
 		if ( $segments && '' !== $unique ) {
 			// A post served at the child URL would be shadowed by the new page.
