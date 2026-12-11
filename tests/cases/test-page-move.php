@@ -420,4 +420,97 @@ class Test_Citecue_Page_Move extends Citecue_Test_Case {
 		$this->assertSame( 'https://example.org/site/new/answer/', $result->get_data()['permalink'] );
 		$this->assertSame( $id, $result->get_data()['post_id'] );
 	}
+
+	/** @return void */
+	public function test_signature_is_single_use() {
+		$this->push();
+		$body      = wp_json_encode(
+			array(
+				'external_id' => 'ans-1',
+				'parent_path' => 'new',
+				'slug'        => 'answer',
+			)
+		);
+		$timestamp = time() + 50;
+		$request   = new WP_REST_Request( 'POST', '/citecue/v1/move' );
+		$request->set_header( 'content-type', 'application/json' );
+		$request->set_header( 'x-citecue-timestamp', (string) $timestamp );
+		$request->set_header( 'x-citecue-signature', 'sha256=' . hash_hmac( 'sha256', $timestamp . '.' . $body, self::SECRET ) );
+		$request->set_body( $body );
+		$this->assertSame( 200, rest_do_request( $request )->get_status() );
+		$this->assertSame( 401, rest_do_request( $request )->get_status() );
+	}
+
+	/** @return void */
+	public function test_transaction_disables_reconnect_and_restores_it_on_every_exit() {
+		global $wpdb;
+		$id       = $this->push()->get_data()['post_id'];
+		$original = $wpdb->reconnect_retries;
+		$seen     = 0;
+		add_action(
+			'pre_post_update',
+			function ( $updated ) use ( $id, &$seen ) {
+				global $wpdb;
+				if ( $updated === $id ) {
+					++$seen;
+					$this->assertSame( 0, $wpdb->reconnect_retries );
+				}
+			}
+		);
+		$params = array(
+			'external_id' => 'ans-1',
+			'parent_path' => 'new',
+			'slug'        => 'answer',
+		);
+		$this->assertSame( 200, $this->post( '/move', $params )->get_status() );
+		$this->assertSame( $original, $wpdb->reconnect_retries );
+		add_filter(
+			'update_post_metadata',
+			function ( $check, $object_id, $key ) {
+				return '_citecue_move_receipt' === $key ? false : $check;
+			},
+			10,
+			3
+		);
+		$params['slug'] = 'another';
+		$this->assertSame( 503, $this->post( '/move', $params )->get_status() );
+		$this->assertSame( $original, $wpdb->reconnect_retries );
+		$this->assertSame( 'answer', get_post( $id )->post_name );
+		$this->assertSame( 2, $seen );
+	}
+
+	/** @return void */
+	public function test_missing_parent_still_checks_publish_safe_slug() {
+		$id = $this->push( array( 'status' => 'draft' ) )->get_data()['post_id'];
+		foreach ( array( 'feed', 'embed', '123' ) as $slug ) {
+			$result = $this->post(
+				'/move',
+				array(
+					'external_id' => 'ans-1',
+					'parent_path' => 'new',
+					'slug'        => $slug,
+				)
+			);
+			$this->assertSame( 409, $result->get_status() );
+			$this->assertSame( 'citecue_slug_taken', $result->get_data()['code'] );
+			$this->assertNull( get_page_by_path( 'new', OBJECT, 'page' ) );
+		}
+		self::factory()->post->create(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+				'post_name'   => 'answer',
+			)
+		);
+		$result = $this->post(
+			'/move',
+			array(
+				'external_id' => 'ans-1',
+				'parent_path' => 'new',
+				'slug'        => 'answer',
+			)
+		);
+		$this->assertSame( 200, $result->get_status() );
+		$this->assertSame( 'draft', get_post_status( $id ) );
+	}
 }

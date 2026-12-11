@@ -105,13 +105,12 @@ class Citecue_Page_Move {
 	}
 
 	/**
-	 * Applies only signed JSON fields while holding both shared locks.
+	 * Validates the move-only signed body without lossy sanitization.
 	 *
 	 * @param WP_REST_Request $request Signed request.
-	 * @return WP_REST_Response|WP_Error
+	 * @return array|WP_Error
 	 */
-	public function handle( $request ) {
-		global $wpdb;
+	private function parameters( $request ) {
 		$params = $request->get_json_params();
 		if ( ! is_array( $params ) || array_diff( array_keys( $params ), array( 'external_id', 'parent_path', 'slug', 'expected_parent_path' ) ) ) {
 			return $this->error( 'missing_fields', 400 );
@@ -135,16 +134,32 @@ class Citecue_Page_Move {
 		if ( sanitize_title( $params['slug'] ) !== $params['slug'] ) {
 			return $this->error( 'slug_taken' );
 		}
+		return $params;
+	}
+
+	/**
+	 * Applies only signed JSON fields while holding both shared locks.
+	 *
+	 * @param WP_REST_Request $request Signed request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function handle( $request ) {
+		global $wpdb;
+		$params = $this->parameters( $request );
+		if ( is_wp_error( $params ) ) {
+			return $params;
+		}
 		$lock = Citecue_Managed_Content::lock_name( $params['external_id'] );
 		if ( true !== Citecue_Managed_Content::acquire_lock( $lock, 1 ) ) {
 			return $this->error( 'busy', 503 );
 		}
-		$folder  = false;
-		$started = false;
-		$changed = false;
-		$created = array();
-		$id      = 0;
-		$cache   = wp_suspend_cache_addition();
+		$folder            = false;
+		$started           = false;
+		$changed           = false;
+		$created           = array();
+		$id                = 0;
+		$cache             = wp_suspend_cache_addition();
+		$reconnect_retries = null;
 		try {
 			$folder = Citecue_Page_Folders::acquire_lock( $params['parent_path'] );
 			if ( false === $folder ) {
@@ -154,6 +169,16 @@ class Citecue_Page_Move {
 				if ( 'InnoDB' !== $wpdb->get_var( $wpdb->prepare( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', $table ) ) ) {
 					return $this->error( 'transactional_storage_required', 503 );
 				}
+			}
+			// wpdb otherwise retries a disconnected write on a fresh autocommit
+			// connection before the later ownership check can detect the loss.
+			if ( ! property_exists( $wpdb, 'reconnect_retries' ) || ! is_int( $wpdb->reconnect_retries ) ) {
+				return $this->error( 'transactional_storage_required', 503 );
+			}
+			$reconnect_retries       = $wpdb->reconnect_retries;
+			$wpdb->reconnect_retries = 0;
+			if ( 0 !== $wpdb->reconnect_retries ) {
+				return $this->error( 'transactional_storage_required', 503 );
 			}
 			$connection = (string) $wpdb->get_var( 'SELECT CONNECTION_ID()' );
 			if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
@@ -211,6 +236,7 @@ class Citecue_Page_Move {
 				return $this->error( 'slug_taken' );
 			}
 			$previous     = Citecue_Page_Folders::reported_permalink( $post );
+			$content_hash = get_post_meta( $id, '_citecue_content_hash', true );
 			$changed      = true;
 			self::$moving = $id;
 			$this->plugin->reporter->suspend();
@@ -232,7 +258,7 @@ class Citecue_Page_Move {
 			}
 			wp_cache_delete( $id, 'posts' );
 			$after = get_post( $id );
-			if ( is_wp_error( $saved ) || ! $after || (int) $after->post_parent !== $destination || $after->post_name !== $params['slug'] || $after->post_content !== $post->post_content || $after->post_status !== $post->post_status || $after->post_title !== $post->post_title || $after->post_excerpt !== $post->post_excerpt || $after->post_password !== $post->post_password || $this->parent_path( $after ) !== $params['parent_path'] ) {
+			if ( is_wp_error( $saved ) || ! $after || (int) $after->post_parent !== $destination || $after->post_name !== $params['slug'] || $after->post_content !== $post->post_content || $after->post_status !== $post->post_status || $after->post_title !== $post->post_title || $after->post_excerpt !== $post->post_excerpt || $after->post_password !== $post->post_password || $this->parent_path( $after ) !== $params['parent_path'] || get_post_meta( $id, '_citecue_content_hash', true ) !== $content_hash ) {
 				return $this->error( 'transaction_failed', 503 );
 			}
 			if ( is_array( $managed ) ) {
@@ -284,8 +310,9 @@ class Citecue_Page_Move {
 			if ( false === $wpdb->query( 'COMMIT' ) ) {
 				return $this->error( 'transaction_failed', 503 );
 			}
-			$started = false;
-			$stored  = maybe_unserialize( $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_citecue_move_receipt'", $id ) ) );
+			$started                 = false;
+			$wpdb->reconnect_retries = $reconnect_retries;
+			$stored                  = maybe_unserialize( $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_citecue_move_receipt'", $id ) ) );
 			if ( $stored !== $receipt ) {
 				return $this->error( 'transaction_failed', 503 );
 			}
@@ -296,6 +323,9 @@ class Citecue_Page_Move {
 		} catch ( Throwable $error ) {
 			return $this->error( 'transaction_failed', 503 );
 		} finally {
+			if ( null !== $reconnect_retries ) {
+				$wpdb->reconnect_retries = $reconnect_retries;
+			}
 			if ( $started ) {
 				$wpdb->query( 'ROLLBACK' );
 			}

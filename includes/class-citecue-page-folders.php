@@ -380,8 +380,10 @@ class Citecue_Page_Folders {
 
 		$slug = sanitize_title( (string) $slug );
 		if ( $resolved['missing'] ) {
-			// A parent that does not exist yet has no children: the slug is free.
-			$unique = $slug;
+			// A missing parent has no children. Moves must still obey the
+			// publish-time feed, embed and pagination rules, including drafts.
+			// An impossible parent avoids unrelated root-level collisions.
+			$unique = $exclude_id ? self::unique_slug( $slug, -1, $exclude_id ) : $slug;
 		} else {
 			$unique = self::unique_slug( $slug, $resolved['parent_id'], $exclude_id );
 		}
