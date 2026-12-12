@@ -421,6 +421,21 @@ class Citecue_Managed_Content {
 		$write       = in_array( $params['action'], array( 'upsert', 'move_private' ), true );
 		$fingerprint = $write ? hash( 'sha256', wp_json_encode( $params ) ) : null;
 		if ( is_array( $stored ) ) {
+			// A resolve can restore lost metadata only for the exact private
+			// snapshot this command moved. Never reparent or overwrite an owner.
+			if ( 'resolve' === $params['action'] && ! empty( $stored['private_move'] ) && $current && $current['ownership_valid']
+				&& $params['operation_id'] === $current['operation_id'] && in_array( $current['status'], array( 'draft', 'pending', 'private' ), true ) ) {
+				$receipt = $stored['receipt'];
+				$missing = array_diff( $receipt['redirect_paths'], $current['redirect_paths'] );
+				if ( array_replace( $current, array( 'redirect_paths' => $receipt['redirect_paths'] ) ) === $receipt
+					&& ! array_diff( $current['redirect_paths'], $receipt['redirect_paths'] )
+					&& Citecue_Page_Redirects::restore_missing( $current['post_id'], $missing ) ) {
+					$current = $this->page_snapshot( $params['external_id'] );
+					if ( $current !== $receipt ) {
+						return $this->error( 'transaction_failed', 503 );
+					}
+				}
+			}
 			if ( $write && null !== $stored['fingerprint'] && $stored['fingerprint'] !== $fingerprint ) {
 				return $this->error( 'command_conflict' );
 			}
@@ -459,6 +474,9 @@ class Citecue_Managed_Content {
 						$current           = $result;
 						$stored['receipt'] = $current;
 						$stored['outcome'] = 'applied';
+						if ( 'move_private' === $params['action'] ) {
+							$stored['private_move'] = true;
+						}
 					}
 				}
 			}
@@ -466,7 +484,7 @@ class Citecue_Managed_Content {
 				return $this->error( 'transaction_failed', 503 );
 			}
 		}
-		unset( $stored['fingerprint'] );
+		unset( $stored['fingerprint'], $stored['private_move'] );
 		$stored['current']     = $current;
 		$stored['site_url']    = home_url( '/' );
 		$stored['external_id'] = $params['external_id'];
@@ -532,6 +550,9 @@ class Citecue_Managed_Content {
 		}
 		$after = $this->page_snapshot( $params['external_id'] );
 		if ( is_wp_error( $after ) || ! $after || $after['post_id'] !== $id || ! $after['ownership_valid'] || $after['operation_id'] !== $params['operation_id'] ) {
+			return $this->error( 'transaction_failed', 503 );
+		}
+		if ( 'move_private' === $params['action'] && ! Citecue_Page_Redirects::complete( $current, $after ) ) {
 			return $this->error( 'transaction_failed', 503 );
 		}
 		if ( 'upsert' === $params['action'] && $current && ( $current['parent_path'] !== $after['parent_path'] || ( 'publish' === $current['status'] && $current['slug'] !== $after['slug'] ) ) ) {

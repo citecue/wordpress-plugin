@@ -682,6 +682,45 @@ class Test_Citecue_Page_Move extends Citecue_Test_Case {
 		$this->assertSame( home_url( '/?page_id=' . $page['post_id'] ), $page['permalink'] );
 	}
 
+	public function test_resolve_restores_only_missing_history_of_the_same_private_move() {
+		$id       = $this->push( array( 'status' => 'draft' ) )->get_data()['post_id'];
+		$before   = $this->delivery( 'observe' )->get_data()['current'];
+		$receipt  = $this->delivery( 'move_private', 'repair', $this->move_page( $before ) )->get_data()['receipt'];
+		$path     = $receipt['redirect_paths'][0];
+		$key      = '_citecue_move_path_' . hash( 'sha256', $path );
+		$other_id = self::factory()->post->create();
+		delete_post_meta( $id, $key );
+		add_post_meta( $other_id, $key, $path );
+		$this->assertSame( array(), $this->delivery( 'resolve', 'repair' )->get_data()['current']['redirect_paths'] );
+		$this->assertFalse( metadata_exists( 'post', $id, $key ) );
+		delete_post_meta( $other_id, $key );
+		$this->delivery( 'resolve', 'repair', array( 'operation_id' => 'different' ) );
+		$this->assertFalse( metadata_exists( 'post', $id, $key ) );
+		$this->assertSame( $receipt, $this->delivery( 'resolve', 'repair' )->get_data()['current'] );
+		$this->assertSame( $receipt, $this->delivery( 'resolve', 'repair' )->get_data()['current'] );
+		$this->delivery( 'move_private', 'newer', $this->move_page( $receipt, 'library' ) );
+		delete_post_meta( $id, $key );
+		$this->delivery( 'resolve', 'repair' );
+		$this->assertFalse( metadata_exists( 'post', $id, $key ) );
+	}
+
+	public function test_delivery_rolls_back_silent_redirect_storage_failure() {
+		$id     = $this->push( array( 'status' => 'draft' ) )->get_data()['post_id'];
+		$before = $this->delivery( 'observe' )->get_data()['current'];
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $key ) {
+				return 0 === strpos( $key, '_citecue_move_path_' ) ? true : $check;
+			},
+			10,
+			3
+		);
+		$response = $this->delivery( 'move_private', 'silent', $this->move_page( $before ) );
+		$this->assertGreaterThanOrEqual( 400, $response->get_status() );
+		$this->assertSame( 0, (int) get_post( $id )->post_parent );
+		$this->assertSame( 'cancelled', $this->delivery( 'resolve', 'silent' )->get_data()['outcome'] );
+	}
+
 	public function test_delivery_rolls_back_after_redirect_storage_failure() {
 		$id     = $this->push( array( 'status' => 'draft' ) )->get_data()['post_id'];
 		$before = $this->delivery( 'observe' )->get_data()['current'];
