@@ -87,7 +87,7 @@ class Citecue_Page_Move {
 	 * @param WP_Post $post Page.
 	 * @return string|null
 	 */
-	private function parent_path( $post ) {
+	public function parent_path( $post ) {
 		$parts = array();
 		$seen  = array( $post->ID );
 		while ( $post->post_parent ) {
@@ -217,6 +217,70 @@ class Citecue_Page_Move {
 			if ( isset( $params['expected_parent_path'] ) && $parent !== $params['expected_parent_path'] ) {
 				return $this->error( 'moved_elsewhere' );
 			}
+			$result = $this->move_locked( $post, $params, $created, $changed, $report );
+			if ( is_wp_error( $result ) ) {
+				return $result;
+			}
+			$receipt = $result;
+			$data    = $receipt['data'];
+			if ( get_post_meta( $id, '_citecue_move_receipt', true ) !== $receipt || ! Citecue_Page_Folders::owns_lock( $folder ) || $connection !== (string) $wpdb->get_var( 'SELECT CONNECTION_ID()' ) || $connection !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT IS_USED_LOCK(%s)', $lock ) ) ) {
+				return $this->error( 'transaction_failed', 503 );
+			}
+			if ( false === $wpdb->query( 'COMMIT' ) ) {
+				return $this->error( 'transaction_failed', 503 );
+			}
+			$started                 = false;
+			$wpdb->reconnect_retries = $reconnect_retries;
+			$stored                  = maybe_unserialize( $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_citecue_move_receipt'", $id ) ) );
+			if ( $stored !== $receipt ) {
+				return $this->error( 'transaction_failed', 503 );
+			}
+			if ( $report ) {
+				$this->plugin->reporter->schedule_drain_now();
+			}
+			return rest_ensure_response( $data );
+		} catch ( Throwable $error ) {
+			return $this->error( 'transaction_failed', 503 );
+		} finally {
+			if ( null !== $reconnect_retries ) {
+				$wpdb->reconnect_retries = $reconnect_retries;
+			}
+			if ( $started ) {
+				$wpdb->query( 'ROLLBACK' );
+			}
+			if ( $changed ) {
+				foreach ( array_merge( array( $id ), $created ) as $affected ) {
+					clean_post_cache( $affected );
+					wp_cache_delete( $affected, 'post_meta' );
+				}
+				wp_cache_delete( Citecue_Status_Reporter::SITE_NOT_BEFORE, 'options' );
+				wp_cache_delete( 'notoptions', 'options' );
+			}
+			self::$moving = 0;
+			wp_suspend_cache_addition( $cache );
+			if ( $folder ) {
+				Citecue_Page_Folders::release_lock( $folder );
+			}
+			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+		}
+	}
+
+	/**
+	 * Moves a row the caller has already locked and checked. Both callers hold
+	 * the folder and source locks through the enclosing transaction.
+	 *
+	 * @param WP_Post $post    Locked page.
+	 * @param array   $params  Validated destination.
+	 * @param array   $created New folder IDs.
+	 * @param bool    $changed Whether cache cleanup is necessary.
+	 * @param bool    $report  Schedule reporting after commit.
+	 * @return array|WP_Error Move receipt.
+	 */
+	public function move_locked( $post, $params, &$created, &$changed, &$report ) {
+		global $wpdb;
+		$id     = (int) $post->ID;
+		$parent = $this->parent_path( $post );
+		try {
 			$managed = get_post_meta( $id, '_citecue_managed', true );
 			if ( Citecue_Status_Reporter::content_edited( $post ) || ( metadata_exists( 'post', $id, '_citecue_managed' ) && ( ! is_array( $managed ) || ! Citecue_Managed_Content::owns( $post, $managed ) ) ) ) {
 				return $this->error( 'edited_locally' );
@@ -304,45 +368,12 @@ class Citecue_Page_Move {
 				}
 			}
 			wp_cache_delete( $id, 'post_meta' );
-			if ( get_post_meta( $id, '_citecue_move_receipt', true ) !== $receipt || ! Citecue_Page_Folders::owns_lock( $folder ) || $connection !== (string) $wpdb->get_var( 'SELECT CONNECTION_ID()' ) || $connection !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT IS_USED_LOCK(%s)', $lock ) ) ) {
+			if ( get_post_meta( $id, '_citecue_move_receipt', true ) !== $receipt ) {
 				return $this->error( 'transaction_failed', 503 );
 			}
-			if ( false === $wpdb->query( 'COMMIT' ) ) {
-				return $this->error( 'transaction_failed', 503 );
-			}
-			$started                 = false;
-			$wpdb->reconnect_retries = $reconnect_retries;
-			$stored                  = maybe_unserialize( $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_citecue_move_receipt'", $id ) ) );
-			if ( $stored !== $receipt ) {
-				return $this->error( 'transaction_failed', 503 );
-			}
-			if ( $report ) {
-				$this->plugin->reporter->schedule_drain_now();
-			}
-			return rest_ensure_response( $data );
-		} catch ( Throwable $error ) {
-			return $this->error( 'transaction_failed', 503 );
+			return $receipt;
 		} finally {
-			if ( null !== $reconnect_retries ) {
-				$wpdb->reconnect_retries = $reconnect_retries;
-			}
-			if ( $started ) {
-				$wpdb->query( 'ROLLBACK' );
-			}
-			if ( $changed ) {
-				foreach ( array_merge( array( $id ), $created ) as $affected ) {
-					clean_post_cache( $affected );
-					wp_cache_delete( $affected, 'post_meta' );
-				}
-				wp_cache_delete( Citecue_Status_Reporter::SITE_NOT_BEFORE, 'options' );
-				wp_cache_delete( 'notoptions', 'options' );
-			}
 			self::$moving = 0;
-			wp_suspend_cache_addition( $cache );
-			if ( $folder ) {
-				Citecue_Page_Folders::release_lock( $folder );
-			}
-			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
 		}
 	}
 }

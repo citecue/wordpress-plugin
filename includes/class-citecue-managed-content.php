@@ -84,6 +84,15 @@ class Citecue_Managed_Content {
 	public function routes() {
 		register_rest_route(
 			Citecue_Ingest::REST_NAMESPACE,
+			'/page-delivery',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'deliver' ),
+				'permission_callback' => array( $this->ingest, 'verify_request' ),
+			)
+		);
+		register_rest_route(
+			Citecue_Ingest::REST_NAMESPACE,
 			'/capabilities',
 			array(
 				'methods'             => 'POST',
@@ -255,7 +264,6 @@ class Citecue_Managed_Content {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function handle( array $params ) {
-		global $wpdb;
 		foreach ( array( 'external_id', 'operation_id', 'command_id' ) as $key ) {
 			if ( ! isset( $params[ $key ] ) || ! $this->token( $params[ $key ] ) ) {
 				return $this->error( 'invalid_operation', 400 );
@@ -268,11 +276,287 @@ class Citecue_Managed_Content {
 		if ( 'observe' !== $action && ( ! isset( $params['managed_revision'] ) || ! $this->token( $params['managed_revision'] ) || ! array_key_exists( 'expected_revision', $params ) || ( null !== $params['expected_revision'] && ! $this->token( $params['expected_revision'] ) ) ) ) {
 			return $this->error( 'invalid_revision', 400 );
 		}
+		return $this->execute( $params, $action, false );
+	}
+
+	/**
+	 * Signed Page commands have their own route so older sites cannot ignore
+	 * their status, site, post and parent preconditions.
+	 *
+	 * @param WP_REST_Request $request Signed request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function deliver( $request ) {
+		$params = $request->get_json_params();
+		if ( ! is_array( $params ) || ! isset( $params['site_url'], $params['action'] )
+			|| ! is_string( $params['site_url'] ) || untrailingslashit( home_url( '/' ) ) !== untrailingslashit( $params['site_url'] )
+			|| ! $this->token( $params['external_id'] ?? null ) || ! $this->token( $params['command_id'] ?? null )
+			|| ! array_key_exists( 'operation_id', $params ) || ( null !== $params['operation_id'] && ! $this->token( $params['operation_id'] ) )
+			|| array_key_exists( 'force', $params ) ) {
+			return $this->error( 'invalid_operation', 400 );
+		}
+		$action = $params['action'];
+		if ( ! in_array( $action, array( 'observe', 'resolve', 'upsert', 'move_private' ), true ) ) {
+			return $this->error( 'invalid_operation', 400 );
+		}
+		if ( in_array( $action, array( 'upsert', 'move_private' ), true ) && ! $this->valid_page_write( $params ) ) {
+			return $this->error( 'invalid_page_write', 400 );
+		}
+		return $this->execute( $params, $action, true );
+	}
+
+	/**
+	 * Requires explicit absence for creation. Existing Pages cannot be
+	 * retargeted by a content update.
+	 *
+	 * @param array $params Signed fields.
+	 * @return bool
+	 */
+	private function valid_page_write( $params ) {
+		$keys = array( 'expected_post_id', 'expected_status', 'expected_revision', 'expected_parent_path' );
+		if ( array_diff( $keys, array_keys( $params ) ) ) {
+			return false;
+		}
+		$create = null === $params['expected_post_id'];
+		if ( $create ) {
+			foreach ( $keys as $key ) {
+				if ( null !== $params[ $key ] ) {
+					return false;
+				}
+			}
+		} elseif ( ! is_int( $params['expected_post_id'] ) || $params['expected_post_id'] < 1 || ! is_string( $params['expected_parent_path'] ) || ! $this->token( $params['expected_revision'] ) || ! is_string( $params['expected_status'] ) ) {
+			return false;
+		}
+		if ( array_key_exists( 'parent_path', $params ) ) {
+			$path = $params['parent_path'];
+			if ( ! is_string( $path ) || trim( $path, '/' ) !== $path || null === Citecue_Page_Folders::segments( $path ) || count( explode( '/', $path ) ) > 2 ) {
+				return false;
+			}
+		}
+		if ( array_key_exists( 'slug', $params ) && ( ! is_string( $params['slug'] ) || '' === $params['slug'] || sanitize_title( $params['slug'] ) !== $params['slug'] ) ) {
+			return false;
+		}
+		if ( 'move_private' === $params['action'] ) {
+			return ! $create && isset( $params['parent_path'], $params['slug'] );
+		}
+		return ( $create || ( ! isset( $params['slug'] ) && ! isset( $params['parent_path'] ) ) )
+			&& 'page' === ( $params['type'] ?? null ) && in_array( $params['status'] ?? null, array( 'draft', 'publish' ), true )
+			&& is_string( $params['title'] ?? null ) && is_string( $params['content'] ?? null )
+			&& ( null === $params['operation_id'] || $this->token( $params['managed_revision'] ?? null ) );
+	}
+
+	/**
+	 * Reads one exact association and all facts guarded by the row lock.
+	 *
+	 * @param string $external_id CiteCue page.
+	 * @return array|null|WP_Error Snapshot, absence or ambiguous identity.
+	 */
+	private function page_snapshot( $external_id ) {
+		global $wpdb;
+		$ids = $wpdb->get_col( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_citecue_external_id' AND meta_value = %s", $external_id ) );
+		if ( $wpdb->last_error ) {
+			return $this->error( 'transaction_failed', 503 );
+		}
+		if ( ! $ids ) {
+			return null;
+		}
+		$id   = (int) $ids[0];
+		$post = $this->fresh_post( $id, true );
+		if ( 1 !== count( $ids ) || ! $post || 'page' !== $post->post_type || array( $external_id ) !== get_post_meta( $id, '_citecue_external_id', false ) ) {
+			return $this->error( 'external_id_conflict' );
+		}
+		$managed = get_post_meta( $id, '_citecue_managed', true );
+		$valid   = md5( $post->post_content ) === get_post_meta( $id, '_citecue_content_hash', true );
+		if ( metadata_exists( 'post', $id, '_citecue_managed' ) ) {
+			$valid = $valid && is_array( $managed ) && isset( $managed['fingerprint'], $managed['operation_id'], $managed['managed_revision'] ) && self::owns( $post, $managed );
+			if ( $valid ) {
+				$binding = $this->record( 'citecue_operation_' . hash( 'sha256', $managed['operation_id'] ) );
+				$valid   = ( $binding['external_id'] ?? null ) === $external_id && ( $binding['post_id'] ?? null ) === $id;
+			}
+		}
+		$permalink = Citecue_Page_Folders::reported_permalink( $post );
+		return array(
+			'post_id'          => $id,
+			'operation_id'     => $managed['operation_id'] ?? null,
+			'managed_revision' => $managed['managed_revision'] ?? self::post_fingerprint( $post ),
+			'status'           => $post->post_status,
+			'ownership_valid'  => $valid,
+			'parent_path'      => ( new Citecue_Page_Move( $this->plugin ) )->parent_path( $post ),
+			'slug'             => $post->post_name,
+			'permalink'        => '' === $permalink ? null : $permalink,
+			'edit_link'        => admin_url( 'post.php?post=' . $id . '&action=edit' ),
+			'seq'              => $this->plugin->reporter->current_seq( $id ),
+			'redirect_paths'   => Citecue_Page_Redirects::paths( $id ),
+		);
+	}
+
+	/**
+	 * Identifies commands independently of the managed operation. Resolving
+	 * an unanswered creation fences a delayed arrival even before a post exists.
+	 *
+	 * @param array $params Signed fields.
+	 * @return string
+	 */
+	private function delivery_key( $params ) {
+		return 'citecue_page_command_' . hash( 'sha256', wp_json_encode( array( $params['external_id'], $params['command_id'] ) ) );
+	}
+
+	/**
+	 * Separates durable command evidence from mutable current state.
+	 *
+	 * @param array  $params Signed fields.
+	 * @param string $connection Transaction session.
+	 * @param bool   $report Whether to schedule after commit.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	private function deliver_locked( $params, $connection, &$report ) {
+		global $wpdb;
+		$key     = $this->delivery_key( $params );
+		$stored  = $this->record( $key );
+		$current = $this->page_snapshot( $params['external_id'] );
+		if ( is_wp_error( $current ) ) {
+			return $current;
+		}
+		ksort( $params );
+		$write       = in_array( $params['action'], array( 'upsert', 'move_private' ), true );
+		$fingerprint = $write ? hash( 'sha256', wp_json_encode( $params ) ) : null;
+		if ( is_array( $stored ) ) {
+			if ( $write && null !== $stored['fingerprint'] && $stored['fingerprint'] !== $fingerprint ) {
+				return $this->error( 'command_conflict' );
+			}
+		} else {
+			$stored = array(
+				'fingerprint' => $fingerprint,
+				'outcome'     => 'resolve' === $params['action'] ? 'cancelled' : 'unknown',
+				'reason'      => null,
+				'receipt'     => null,
+			);
+			if ( $write ) {
+				$reason = $this->page_conflict( $params, $current );
+				if ( $reason ) {
+					$stored['outcome'] = 'denied';
+					$stored['reason']  = $reason;
+				} else {
+					// Even a refusal raised after a hook changed metadata must
+					// roll back every effect before we may certify no write.
+					if ( false === $wpdb->query( 'SAVEPOINT citecue_page_write' ) ) {
+						return $this->error( 'transaction_failed', 503 );
+					}
+					$result = $this->write_page( $params, $current, $connection, $report );
+					if ( is_wp_error( $result ) ) {
+						$code = $result->get_error_code();
+						if ( ! in_array( $code, array( 'citecue_folder_conflict', 'citecue_slug_taken' ), true ) ) {
+							return $result;
+						}
+						if ( false === $wpdb->query( 'ROLLBACK TO SAVEPOINT citecue_page_write' ) ) {
+							return $this->error( 'transaction_failed', 503 );
+						}
+						$this->discard_rolled_back_cache();
+						self::$writing     = false;
+						$stored['outcome'] = 'refused';
+						$stored['reason']  = substr( $code, strlen( 'citecue_' ) );
+					} else {
+						$current           = $result;
+						$stored['receipt'] = $current;
+						$stored['outcome'] = 'applied';
+					}
+				}
+			}
+			if ( 'observe' !== $params['action'] && ( $this->connection_id() !== $connection || ! $this->claim( $key, $stored ) ) ) {
+				return $this->error( 'transaction_failed', 503 );
+			}
+		}
+		unset( $stored['fingerprint'] );
+		$stored['current']     = $current;
+		$stored['site_url']    = home_url( '/' );
+		$stored['external_id'] = $params['external_id'];
+		$stored['command_id']  = $params['command_id'];
+		return new WP_REST_Response( $stored, in_array( $stored['outcome'], array( 'denied', 'refused' ), true ) ? 409 : 200 );
+	}
+
+	/**
+	 * Checks identity and visibility immediately before the mutation.
+	 *
+	 * @param array      $params Signed fields.
+	 * @param array|null $current Current snapshot.
+	 * @return string|null Definitive denial.
+	 */
+	private function page_conflict( $params, $current ) {
+		if ( ( $current['post_id'] ?? null ) !== $params['expected_post_id'] ) {
+			return 'post_conflict';
+		}
+		if ( ! $current ) {
+			return null;
+		}
+		if ( ! $current['ownership_valid'] || $params['operation_id'] !== $current['operation_id'] || $params['expected_revision'] !== $current['managed_revision'] ) {
+			return 'revision_conflict';
+		}
+		$allowed = 'move_private' === $params['action'] ? array( 'draft', 'pending', 'private' ) : array( 'draft', 'pending', 'private', 'publish' );
+		if ( $params['expected_status'] !== $current['status'] || ! in_array( $current['status'], $allowed, true ) || $params['expected_parent_path'] !== $current['parent_path'] ) {
+			return 'destination_conflict';
+		}
+		return null;
+	}
+
+	/**
+	 * Writes only the checked copy. A move shares the explicit move writer
+	 * and never goes through content ingest.
+	 *
+	 * @param array      $params Signed fields.
+	 * @param array|null $current Snapshot before mutation.
+	 * @param string     $connection Transaction session.
+	 * @param bool       $report Schedule the move report after commit.
+	 * @return array|WP_Error
+	 */
+	private function write_page( $params, $current, $connection, &$report ) {
+		$id            = $current['post_id'] ?? 0;
+		self::$writing = true;
+		self::$target  = $id;
+		if ( 'move_private' === $params['action'] ) {
+			$move   = new Citecue_Page_Move( $this->plugin );
+			$result = $move->move_locked( $this->fresh_post( $id, true ), $params, $created, $changed, $report );
+		} elseif ( null !== $params['operation_id'] ) {
+			$result = $this->apply( $params, 'upsert', $connection, true );
+		} else {
+			$result = $this->ingest->write_legacy_content( $params, $id );
+		}
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		if ( 'upsert' === $params['action'] ) {
+			$written = $result->get_data()['post_id'];
+			if ( ( $id && $id !== $written ) || ! $this->plugin->reporter->move_seq( $written ) ) {
+				return $this->error( 'transaction_failed', 503 );
+			}
+			$id = $written;
+		}
+		$after = $this->page_snapshot( $params['external_id'] );
+		if ( is_wp_error( $after ) || ! $after || $after['post_id'] !== $id || ! $after['ownership_valid'] || $after['operation_id'] !== $params['operation_id'] ) {
+			return $this->error( 'transaction_failed', 503 );
+		}
+		if ( 'upsert' === $params['action'] && $current && ( $current['parent_path'] !== $after['parent_path'] || ( 'publish' === $current['status'] && $current['slug'] !== $after['slug'] ) ) ) {
+			return $this->error( 'transaction_failed', 503 );
+		}
+		return $after;
+	}
+
+	/**
+	 * Serializes versioned writes and Page delivery receipts.
+	 *
+	 * @throws Throwable When a WordPress write hook fails.
+	 *
+	 * @param array  $params Signed fields.
+	 * @param string $action Action.
+	 * @param bool   $delivery Whether this is the Page delivery route.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	private function execute( $params, $action, $delivery ) {
+		global $wpdb;
 		// The operation first, then the page: always in this order, so two
 		// commands cannot each hold the lock the other wants. It also leaves the
 		// page locked on MySQL before 5.7, where a second lock replaces the first.
 		$locks = array( self::lock_name( $params['external_id'] ) );
-		if ( 'observe' !== $action ) {
+		if ( 'observe' !== $action && null !== $params['operation_id'] ) {
 			array_unshift( $locks, self::operation_lock_name( $params['operation_id'] ) );
 		}
 		foreach ( $locks as $index => $lock ) {
@@ -281,7 +565,7 @@ class Citecue_Managed_Content {
 				return $this->error( 'publication_busy', 503 );
 			}
 		}
-		if ( 'observe' === $action ) {
+		if ( ! $delivery && 'observe' === $action ) {
 			// An observation writes nothing, so it needs neither a transaction
 			// nor the row locks a write takes, and nothing about it can be
 			// rolled back. It still reads consent from the row rather than the
@@ -305,10 +589,55 @@ class Citecue_Managed_Content {
 				return $this->error( 'transactional_storage_required', 503 );
 			}
 		}
-		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+		$folder  = null;
+		$retries = null;
+		try {
+			if ( $delivery ) {
+				if ( ! property_exists( $wpdb, 'reconnect_retries' ) || ! is_int( $wpdb->reconnect_retries ) ) {
+					return $this->error( 'transactional_storage_required', 503 );
+				}
+				$retries                 = $wpdb->reconnect_retries;
+				$wpdb->reconnect_retries = 0;
+				if ( 0 !== $wpdb->reconnect_retries ) {
+					return $this->error( 'transactional_storage_required', 503 );
+				}
+				if ( in_array( $action, array( 'upsert', 'move_private' ), true ) ) {
+					$folder = Citecue_Page_Folders::acquire_lock( $params['parent_path'] ?? '' );
+					if ( ! $folder ) {
+						return $this->error( 'publication_busy', 503 );
+					}
+				}
+			}
+			if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+				return $this->error( 'transaction_failed', 503 );
+			}
+			return $this->transact( $params, $action, $delivery, $locks, $folder );
+		} finally {
+			if ( null !== $retries ) {
+				$wpdb->reconnect_retries = $retries;
+			}
+			if ( $folder ) {
+				Citecue_Page_Folders::release_lock( $folder );
+			}
 			$this->release_locks( $locks );
-			return $this->error( 'transaction_failed', 503 );
 		}
+	}
+
+	/**
+	 * Commits the receipt and Page on one session under locked consent.
+	 *
+	 * @throws Throwable When a WordPress write hook fails.
+	 *
+	 * @param array  $params Signed fields.
+	 * @param string $action Action.
+	 * @param bool   $delivery Page delivery route.
+	 * @param array  $locks Held publication locks.
+	 * @param string $folder Folder lock.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	private function transact( $params, $action, $delivery, $locks, $folder ) {
+		global $wpdb;
+		$report = false;
 		// Other requests read a persistent object cache while this transaction is
 		// open, so what it reads back must not be added there before the commit.
 		$was_suspended = wp_suspend_cache_addition();
@@ -322,7 +651,18 @@ class Citecue_Managed_Content {
 				return $this->error( 'ingest_disabled', 403 );
 			}
 			$this->plugin->settings->use_locked_values( $current );
-			$result = $this->apply( $params, $action, $this->connection_id() );
+			$connection = $this->connection_id();
+			$result     = $delivery ? $this->deliver_locked( $params, $connection, $report ) : $this->apply( $params, $action, $connection );
+			if ( $delivery && ! is_wp_error( $result ) ) {
+				foreach ( $locks as $lock ) {
+					if ( $connection !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT IS_USED_LOCK(%s)', $lock ) ) ) {
+						$result = $this->error( 'transaction_failed', 503 );
+					}
+				}
+				if ( $folder && ! Citecue_Page_Folders::owns_lock( $folder ) ) {
+					$result = $this->error( 'transaction_failed', 503 );
+				}
+			}
 			if ( is_wp_error( $result ) ) {
 				$wpdb->query( 'ROLLBACK' );
 				$this->discard_rolled_back_cache();
@@ -331,14 +671,16 @@ class Citecue_Managed_Content {
 					// WordPress 7.2 sets the written page in the object cache even
 					// while additions are suspended; drop it so a persistent cache
 					// never serves state this transaction has not committed.
-					$written = (int) $result->get_data()['post_id'];
+					$written = $delivery ? $result->get_data()['current']['post_id'] : (int) $result->get_data()['post_id'];
 					wp_cache_delete( $written, 'posts' );
 					wp_cache_delete( $written, 'post_meta' );
 				}
 				// If the connection was lost, wpdb sent COMMIT again on a new one,
 				// where it succeeds without committing anything. Only a stored
 				// receipt says this command was applied.
-				if ( false === $wpdb->query( 'COMMIT' ) || ( self::$writing && ! is_array( $this->record( $this->receipt_key( $params ) ) ) ) ) {
+				$check = self::$writing || ( $delivery && 'observe' !== $action );
+				$key   = $delivery ? $this->delivery_key( $params ) : $this->receipt_key( $params );
+				if ( false === $wpdb->query( 'COMMIT' ) || ( $check && ! is_array( $this->record( $key ) ) ) ) {
 					$wpdb->query( 'ROLLBACK' );
 					$this->discard_rolled_back_cache();
 					return $this->error( 'transaction_failed', 503 );
@@ -346,7 +688,10 @@ class Citecue_Managed_Content {
 				if ( self::$writing ) {
 					// Another request may have cached the old page, or a page
 					// cache rendered it, since the write purged them.
-					clean_post_cache( $result->get_data()['post_id'] );
+					clean_post_cache( $written );
+					if ( $report ) {
+						$this->plugin->reporter->schedule_drain_now();
+					}
 				}
 			}
 			return $result;
@@ -358,7 +703,6 @@ class Citecue_Managed_Content {
 			self::$writing = false;
 			self::$target  = 0;
 			wp_suspend_cache_addition( $was_suspended );
-			$this->release_locks( $locks );
 		}
 	}
 
@@ -483,14 +827,18 @@ class Citecue_Managed_Content {
 	 * @param array  $params     Signed fields.
 	 * @param string $action     Command action.
 	 * @param string $connection Database session the transaction began on; unused by an observation.
+	 * @param bool   $delivery   Outer Page delivery command owns the folder lock and its receipt.
 	 * @return WP_REST_Response|WP_Error
 	 */
-	private function apply( array $params, $action, $connection = '' ) {
+	private function apply( array $params, $action, $connection = '', $delivery = false ) {
 		global $wpdb;
 		$receipt_key = $this->receipt_key( $params );
 		ksort( $params );
 		$fingerprint = hash( 'sha256', wp_json_encode( $params ) );
 		$receipt     = 'observe' === $action ? null : $this->record( $receipt_key );
+		if ( $delivery && is_array( $receipt ) ) {
+			return $this->error( 'command_conflict' );
+		}
 		if ( is_array( $receipt ) ) {
 			return $receipt['fingerprint'] === $fingerprint ? new WP_REST_Response( $receipt['data'], $receipt['status'] ) : $this->error( 'command_conflict' );
 		}
@@ -564,7 +912,7 @@ class Citecue_Managed_Content {
 			$request = new WP_REST_Request( 'POST' );
 			$request->set_header( 'content-type', 'application/json' );
 			$request->set_body( wp_json_encode( $body ) );
-			$result = $this->ingest->handle_content( $request );
+			$result = $delivery ? $this->ingest->write_legacy_content( $body, $post_id ) : $this->ingest->handle_content( $request );
 			if ( is_wp_error( $result ) ) {
 				return $result;
 			}
@@ -611,7 +959,7 @@ class Citecue_Managed_Content {
 		if ( $this->connection_id() !== $connection ) {
 			return $this->error( 'transaction_failed', 503 );
 		}
-		if ( ! $this->claim(
+		if ( ! $delivery && ! $this->claim(
 			$receipt_key,
 			array(
 				'fingerprint' => $fingerprint,

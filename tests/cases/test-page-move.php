@@ -513,4 +513,242 @@ class Test_Citecue_Page_Move extends Citecue_Test_Case {
 		$this->assertSame( 200, $result->get_status() );
 		$this->assertSame( 'draft', get_post_status( $id ) );
 	}
+
+	private function delivery( $action, $command = 'first', $fields = array() ) {
+		return $this->post(
+			'/page-delivery',
+			array_merge(
+				array(
+					'action'       => $action,
+					'external_id'  => 'ans-1',
+					'command_id'   => $command,
+					'operation_id' => null,
+					'site_url'     => home_url( '/' ),
+				),
+				$fields
+			)
+		);
+	}
+
+	private function expected( $snapshot ) {
+		return array(
+			'operation_id'         => $snapshot['operation_id'] ?? null,
+			'expected_post_id'     => $snapshot['post_id'] ?? null,
+			'expected_status'      => $snapshot['status'] ?? null,
+			'expected_revision'    => $snapshot['managed_revision'] ?? null,
+			'expected_parent_path' => $snapshot['parent_path'] ?? null,
+		);
+	}
+
+	private function write_page( $snapshot = null ) {
+		return $this->expected( $snapshot ) + array(
+			'type'    => 'page',
+			'title'   => 'An answer',
+			'content' => 'The answer',
+			'status'  => 'publish',
+		);
+	}
+
+	private function move_page( $snapshot, $folder = 'articles' ) {
+		return $this->expected( $snapshot ) + array(
+			'parent_path' => $folder,
+			'slug'        => 'answer',
+		);
+	}
+
+	public function test_private_move_races_a_hand_publish() {
+		$id         = $this->push( array( 'status' => 'draft' ) )->get_data()['post_id'];
+		$old_parent = get_post( $id )->post_parent;
+		$observed   = $this->delivery( 'observe' )->get_data();
+		wp_update_post(
+			array(
+				'ID'          => $id,
+				'post_status' => 'publish',
+			)
+		);
+		$response = $this->delivery( 'move_private', 'race', $this->move_page( $observed['current'] ?? null ) );
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( $old_parent, get_post( $id )->post_parent );
+		$this->assertSame( 'denied', $response->get_data()['outcome'] );
+		$this->assertSame( 'publish', $response->get_data()['current']['status'] );
+		$this->assertNull( get_page_by_path( 'articles', OBJECT, 'page' ) );
+	}
+
+	public function test_delivery_moves_twice_and_promotes_same_legacy_page() {
+		$id = $this->push()->get_data()['post_id'];
+		wp_update_post(
+			array(
+				'ID'          => $id,
+				'post_status' => 'draft',
+			)
+		);
+		$original = $this->delivery( 'observe' )->get_data()['current'];
+		$move     = $this->move_page( $original );
+		$first    = $this->delivery( 'move_private', 'move-1', $move )->get_data()['current'];
+		$this->assertSame( 'draft', $first['status'] );
+		$this->assertSame( 'articles', $first['parent_path'] );
+		$second = $this->delivery( 'move_private', 'move-2', $this->move_page( $first, 'library' ) )->get_data()['current'];
+		$this->assertSame( array( '/articles/answer', '/what-is-acme' ), $second['redirect_paths'] );
+		$live = $this->delivery( 'upsert', 'promote', $this->write_page( $second ) )->get_data()['current'];
+		$this->assertSame( $id, $live['post_id'] );
+		$this->assertSame( 'publish', $live['status'] );
+		$this->assertSame( home_url( '/library/answer/' ), $live['permalink'] );
+		$this->assertGreaterThan( $second['seq'], $live['seq'] );
+		$this->assertSame( $second['redirect_paths'], $live['redirect_paths'] );
+		$replay = $this->delivery( 'move_private', 'move-1', $move )->get_data();
+		$this->assertSame( $first, $replay['receipt'] );
+		$this->assertSame( $live, $replay['current'] );
+		$this->assertSame( 'applied', $this->delivery( 'resolve', 'move-1' )->get_data()['outcome'] );
+		$this->assertSame( 409, $this->delivery( 'move_private', 'move-1', $this->move_page( $original, 'new' ) )->get_status() );
+	}
+
+	public function test_delivery_managed_binding_and_maximum_status() {
+		$fields = array_merge(
+			$this->write_page(),
+			array(
+				'operation_id'     => 'op',
+				'managed_revision' => 'r1',
+				'slug'             => 'answer',
+			)
+		);
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'draft' ) );
+		$draft = $this->delivery( 'upsert', 'create', $fields )->get_data()['current'];
+		$this->assertSame( 'draft', $draft['status'] );
+		$this->assertSame( 'op', $draft['operation_id'] );
+		$move = $this->move_page( $draft );
+		$this->assertSame( 'denied', $this->delivery( 'move_private', 'other', array( 'operation_id' => 'wrong' ) + $move )->get_data()['outcome'] );
+		$moved = $this->delivery( 'move_private', 'move', $move )->get_data()['current'];
+		$this->assertSame( 'articles', $moved['parent_path'] );
+		$this->assertSame( 'r1', $moved['managed_revision'] );
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'publish' ) );
+		$live = $this->delivery( 'upsert', 'promote', $this->write_page( $moved ) + array( 'managed_revision' => 'r2' ) )->get_data()['current'];
+		$this->assertSame( 'publish', $live['status'] );
+		$this->assertSame( 'r2', $live['managed_revision'] );
+		$this->assertTrue( $live['ownership_valid'] );
+		$this->assertSame( $draft['post_id'], $live['post_id'] );
+	}
+
+	public function test_delivery_observe_does_not_cancel_but_resolve_blocks_late_creation() {
+		$this->assertTrue( $this->post( '/capabilities', array() )->get_data()['page_delivery_v1'] );
+		$this->assertSame( 'unknown', $this->delivery( 'observe', 'late' )->get_data()['outcome'] );
+		$this->assertSame( 'cancelled', $this->delivery( 'resolve', 'late' )->get_data()['outcome'] );
+		$this->assertSame( 'cancelled', $this->delivery( 'upsert', 'late', $this->write_page() )->get_data()['outcome'] );
+		$this->assertNull( $this->delivery( 'observe' )->get_data()['current'] );
+		$this->assertSame( 'applied', $this->delivery( 'upsert', 'first', $this->write_page() )->get_data()['outcome'] );
+		$this->assertSame( 'denied', $this->delivery( 'upsert', 'duplicate', $this->write_page() )->get_data()['outcome'] );
+	}
+
+	public function test_delivery_exact_preconditions_and_editor_changes() {
+		$id       = $this->push( array( 'status' => 'draft' ) )->get_data()['post_id'];
+		$observed = $this->delivery( 'observe' )->get_data()['current'];
+		$fields   = $this->move_page( $observed );
+		foreach ( array(
+			'expected_post_id'     => 99999,
+			'expected_parent_path' => 'other',
+			'expected_revision'    => 'other',
+			'external_id'          => 'ANS-1',
+		) as $key => $value ) {
+			$this->assertSame( 409, $this->delivery( 'move_private', $key, array( $key => $value ) + $fields )->get_status() );
+		}
+		wp_update_post(
+			array(
+				'ID'           => $id,
+				'post_content' => 'Edited',
+			)
+		);
+		$edited = $this->delivery( 'observe' )->get_data()['current'];
+		$this->assertFalse( $edited['ownership_valid'] );
+		$this->assertSame( 'denied', $this->delivery( 'upsert', 'edited', $this->write_page( $edited ) )->get_data()['outcome'] );
+		wp_trash_post( $id );
+		$this->assertSame( 'denied', $this->delivery( 'move_private', 'trashed', $fields )->get_data()['outcome'] );
+		$this->assertSame( 'trash', get_post_status( $id ) );
+		$this->assertNull( get_page_by_path( 'articles', OBJECT, 'page' ) );
+		$this->stamp = -500;
+		$this->assertSame( 401, $this->delivery( 'resolve' )->get_status() );
+	}
+
+	public function test_delivery_refusal_is_terminal_and_ordinary_plain_link_is_preserved() {
+		$fields = $this->write_page() + array(
+			'parent_path' => 'category',
+			'slug'        => 'answer',
+		);
+		$result = $this->delivery( 'upsert', 'folder', $fields )->get_data();
+		$this->assertSame( 'refused', $result['outcome'] );
+		$this->assertSame( 'folder_conflict', $result['reason'] );
+		$this->assertNull( $result['current'] );
+		$this->assertSame( $result, $this->delivery( 'resolve', 'folder' )->get_data() );
+		$this->set_permalink_structure( '' );
+		$page = $this->delivery( 'upsert', 'fallback', $this->write_page() )->get_data()['current'];
+		$this->assertSame( home_url( '/?page_id=' . $page['post_id'] ), $page['permalink'] );
+	}
+
+	public function test_delivery_rolls_back_after_redirect_storage_failure() {
+		$id     = $this->push( array( 'status' => 'draft' ) )->get_data()['post_id'];
+		$before = $this->delivery( 'observe' )->get_data()['current'];
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $key ) {
+				return 0 === strpos( $key, '_citecue_move_path_' ) ? false : $check;
+			},
+			10,
+			3
+		);
+		$response = $this->delivery( 'move_private', 'failed', $this->move_page( $before ) );
+		$this->assertGreaterThanOrEqual( 400, $response->get_status() );
+		$this->assertSame( 0, (int) get_post( $id )->post_parent );
+		$this->assertNull( get_page_by_path( 'articles', OBJECT, 'page' ) );
+		$result = $this->delivery( 'resolve', 'failed' )->get_data();
+		$this->assertSame( 'cancelled', $result['outcome'] );
+		$this->assertSame( $before, $result['current'] );
+	}
+
+	public function test_delivery_disallows_force_site_mismatch_and_in_place_retargeting() {
+		$this->assertSame( 400, $this->delivery( 'upsert', 'a', array( 'force' => true ) + $this->write_page() )->get_status() );
+		$this->assertSame( 400, $this->delivery( 'upsert', 'b', array( 'site_url' => home_url( '/elsewhere' ) ) + $this->write_page() )->get_status() );
+		$live = $this->delivery( 'upsert', 'create', $this->write_page() + array( 'slug' => 'answer' ) )->get_data()['current'];
+		$this->assertSame( 400, $this->delivery( 'upsert', 'rename', $this->write_page( $live ) + array( 'slug' => 'new' ) )->get_status() );
+		$this->assertSame( 'denied', $this->delivery( 'move_private', 'move', $this->move_page( $live ) )->get_data()['outcome'] );
+		$this->assertSame( $live, $this->delivery( 'observe' )->get_data()['current'] );
+	}
+
+	public function test_delivery_refused_managed_creation_preserves_the_occupied_page() {
+		$existing = $this->push(
+			array(
+				'external_id' => 'other',
+				'parent_path' => 'articles',
+			)
+		)->get_data();
+		$fields   = array_merge(
+			$this->write_page(),
+			array(
+				'operation_id'     => 'op',
+				'managed_revision' => 'r1',
+				'parent_path'      => 'articles',
+				'slug'             => 'what-is-acme',
+			)
+		);
+		$result   = $this->delivery( 'upsert', 'collision', $fields )->get_data();
+		$this->assertSame( 'slug_taken', $result['reason'] );
+		$this->assertNull( $result['current'] );
+		$fields['slug']             = 'what-is-acme-2';
+		$fields['managed_revision'] = 'r2';
+		$stored                     = $this->delivery( 'upsert', 'suffix', $fields )->get_data()['current'];
+		$this->assertNotSame( $existing['post_id'], $stored['post_id'] );
+		$this->assertSame( 'what-is-acme-2', $stored['slug'] );
+		$this->assertSame( 'articles', $stored['parent_path'] );
+		$this->assertSame( 'refused', $this->delivery( 'resolve', 'collision' )->get_data()['outcome'] );
+	}
+
+	public function test_delivery_cannot_raise_maximum_status_via_save_hook() {
+		$this->plugin->settings->update( array( 'ingest_post_status' => 'draft' ) );
+		add_filter(
+			'wp_insert_post_data',
+			static function ( $data ) {
+				$data['post_status'] = 'publish';
+				return $data;
+			}
+		);
+		$this->assertSame( 503, $this->delivery( 'upsert', 'blocked', $this->write_page() )->get_status() );
+		$this->assertNull( $this->delivery( 'resolve', 'blocked' )->get_data()['current'] );
+	}
 }

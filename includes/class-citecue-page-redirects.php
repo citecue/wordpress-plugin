@@ -38,6 +38,35 @@ class Citecue_Page_Redirects {
 	}
 
 	/**
+	 * Returns only paths that the redirect lookup can uniquely associate
+	 * with this page. A duplicate owner cannot prove a working redirect.
+	 *
+	 * @param int $post_id Destination page.
+	 * @return string[] Historical paths.
+	 */
+	public static function paths( $post_id ) {
+		global $wpdb;
+		$paths = array();
+		$rows  = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT m.meta_key, m.meta_value FROM {$wpdb->postmeta} m
+				WHERE m.post_id = %d AND m.meta_key LIKE %s
+				AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} other
+				WHERE other.meta_key = m.meta_key AND other.meta_id <> m.meta_id)",
+				$post_id,
+				$wpdb->esc_like( '_citecue_move_path_' ) . '%'
+			)
+		);
+		foreach ( $rows as $row ) {
+			if ( self::key( $row->meta_value ) === $row->meta_key ) {
+				$paths[] = $row->meta_value;
+			}
+		}
+		sort( $paths, SORT_STRING );
+		return $paths;
+	}
+
+	/**
 	 * A bounded, indexed metadata key for one historical path.
 	 *
 	 * @param string $path Site path.

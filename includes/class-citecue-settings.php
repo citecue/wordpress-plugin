@@ -443,6 +443,7 @@ class Citecue_Settings {
 			// notice.
 			'page_folders'        => true,
 			'page_move'           => true,
+			'page_delivery_v1'    => true,
 		);
 	}
 
