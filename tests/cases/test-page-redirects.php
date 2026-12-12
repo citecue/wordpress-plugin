@@ -23,6 +23,7 @@ class Test_Citecue_Page_Redirects extends Citecue_Test_Case {
 		);
 		$this->assertTrue( Citecue_Page_Redirects::record( $id, home_url( '/first/' ), home_url( '/middle/' ) ) );
 		$this->assertTrue( Citecue_Page_Redirects::record( $id, home_url( '/middle/' ), get_permalink( $id ) ) );
+		$this->assertSame( array( '/first', '/middle' ), Citecue_Page_Redirects::paths( $id ) );
 		$this->fake_crawler_request( '/first/?a=1&a=2&space=%20' );
 		$this->assertSame( get_permalink( $id ) . '?a=1&a=2&space=%20', $this->proxy()->decide()['redirect'] );
 		wp_update_post(
@@ -108,6 +109,7 @@ class Test_Citecue_Page_Redirects extends Citecue_Test_Case {
 			)
 		);
 		Citecue_Page_Redirects::record( $other, home_url( '/old/' ), get_permalink( $other ) );
+		$this->assertSame( array(), Citecue_Page_Redirects::paths( $id ) );
 		$this->assertPassedThrough( 'local-history', $this->proxy()->decide() );
 	}
 

@@ -38,6 +38,93 @@ class Citecue_Page_Redirects {
 	}
 
 	/**
+	 * Lock the old address before moving. Even a trashed Page can still hold
+	 * redirect history. A read failure cannot prove a placement conflict.
+	 *
+	 * @param int         $post_id   Page being moved.
+	 * @param string|null $permalink Old Page address.
+	 * @return bool|null True for another owner, null on storage failure.
+	 */
+	public static function has_other_owner( $post_id, $permalink ) {
+		global $wpdb;
+		$path = self::history_path( $permalink );
+		if ( '' === $path ) {
+			return false;
+		}
+		$owner = $wpdb->get_var( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND post_id <> %d LIMIT 1 FOR UPDATE", self::key( $path ), $post_id ) );
+		return $wpdb->last_error ? null : null !== $owner;
+	}
+
+	/**
+	 * Check the persisted paths before the move receipt can commit. A metadata
+	 * filter can report success without writing, or another owner can conflict.
+	 *
+	 * @param array $before Original Page snapshot.
+	 * @param array $after  Moved Page snapshot.
+	 * @return bool
+	 */
+	public static function complete( $before, $after ) {
+		$old      = self::history_path( $before['permalink'] );
+		$target   = self::history_path( $after['permalink'] );
+		$expected = array_diff( array_merge( $before['redirect_paths'], array( $old ) ), array( '', $target ) );
+		return ! in_array( $target, $after['redirect_paths'], true ) && ! array_diff( $expected, $after['redirect_paths'] );
+	}
+
+	/**
+	 * Restore only unclaimed metadata from the immutable receipt of this move.
+	 * The caller holds the Page lock and verifies the entire snapshot again.
+	 *
+	 * @param int      $post_id Destination Page.
+	 * @param string[] $paths Missing paths.
+	 * @return bool Whether a repair was attempted.
+	 */
+	public static function restore_missing( $post_id, $paths ) {
+		global $wpdb;
+		if ( ! $paths ) {
+			return false;
+		}
+		foreach ( $paths as $path ) {
+			$owner = $wpdb->get_var( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s LIMIT 1 FOR UPDATE", self::key( $path ) ) );
+			if ( null !== $owner || $wpdb->last_error ) {
+				return false;
+			}
+		}
+		foreach ( $paths as $path ) {
+			add_post_meta( $post_id, self::key( $path ), $path, true );
+		}
+		return true;
+	}
+
+	/**
+	 * Returns only paths that the redirect lookup can uniquely associate
+	 * with this page. A duplicate owner cannot prove a working redirect.
+	 *
+	 * @param int $post_id Destination page.
+	 * @return string[] Historical paths.
+	 */
+	public static function paths( $post_id ) {
+		global $wpdb;
+		$paths = array();
+		$rows  = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT m.meta_key, m.meta_value FROM {$wpdb->postmeta} m
+				WHERE m.post_id = %d AND m.meta_key LIKE %s
+				AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} other
+				WHERE other.meta_key = m.meta_key AND other.meta_id <> m.meta_id)",
+				$post_id,
+				$wpdb->esc_like( '_citecue_move_path_' ) . '%'
+			)
+		);
+		foreach ( $rows as $row ) {
+			if ( self::key( $row->meta_value ) === $row->meta_key ) {
+				$paths[] = $row->meta_value;
+			}
+		}
+		sort( $paths, SORT_STRING );
+		return $paths;
+	}
+
+	/**
 	 * A bounded, indexed metadata key for one historical path.
 	 *
 	 * @param string $path Site path.

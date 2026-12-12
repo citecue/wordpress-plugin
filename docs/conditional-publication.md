@@ -114,3 +114,81 @@ operation binding and command receipt together. Direct SQL writes by third-party
 plugins are outside WordPress save hooks; source/status fingerprints conservatively
 reject changed data, but integrations must use WordPress APIs to attribute an
 identical-byte owner save.
+
+## Conditional Page delivery
+
+A signed capability response containing `page_delivery_v1: true` enables
+`POST /wp-json/citecue/v1/page-delivery`. Sign the exact JSON body with
+the same timestamp and HMAC as content ingest. Sign each retry afresh.
+This route applies only to Pages. Never send these commands to an older
+content or move route. Existing explicit moves and v2 operations remain
+available under their original contracts.
+
+All actions require `site_url` matching the WordPress home URL including its
+installation path, `external_id` for the CiteCue source, `command_id` and
+`operation_id`. Use the original managed operation ID or JSON null for
+a legacy copy. Use the same token format as v2. Each distinct write needs
+a new command ID. The following example moves an existing managed draft.
+
+```json
+{
+  "site_url": "https://example.org/wp/",
+  "external_id": "optimized_page_123",
+  "operation_id": "autopilot_draft_123",
+  "command_id": "move_1",
+  "action": "move_private",
+  "expected_post_id": 44,
+  "expected_status": "draft",
+  "expected_revision": "revision_1",
+  "expected_parent_path": "",
+  "parent_path": "articles",
+  "slug": "product-guide"
+}
+```
+
+- `observe` reads current state and looks up the named command. It never
+  cancels a late write. A missing Page can still appear later.
+- `resolve` uses that same command ID and source. Under the source lock, it
+  returns the existing outcome or records a cancellation before releasing
+  the lock. A delayed request then sees that cancellation and cannot write.
+- `move_private` requires a draft, pending or private Page and exact observed
+  post ID, status, revision and parent. The slug and destination folder are
+  bare segments, with an empty parent for root. The move preserves status
+  and managed revision. Pass the new snapshot into any subsequent update.
+- `upsert` requires `type: "page"`, title, content and a requested status
+  of draft or publish. It accepts source, excerpt and meta_description.
+  On creation all four expected fields must be explicitly null. Only creation
+  accepts a slug or parent_path. An existing Page requires all four observed
+  values. A managed upsert requires a fresh `managed_revision`. A legacy
+  Page stays legacy and uses a fingerprint as its opaque revision. Legacy
+  data must carry the exact external ID and an unchanged stored content
+  hash. Managed copies must also retain their valid ownership and binding.
+  Maximum status still applies. No action accepts `force`.
+
+The response includes `site_url`, `external_id`, `command_id`, `outcome`,
+nullable `reason`, nullable `receipt` and nullable `current`. A receipt records
+the original applied snapshot. Current is a fresh read and is null when
+the source has no copy. Each snapshot contains `post_id` (number), `status`,
+`operation_id`, `managed_revision`, `ownership_valid`, `parent_path`, `slug`,
+`permalink`, `edit_link`, `seq` and `redirect_paths`. Parent paths exclude
+the install prefix. Historical paths include it, begin with a slash and
+omit the trailing slash. Only unambiguous redirect associations are included.
+Each path resolves to the current post ID, so two moves need no redirect
+chain. A draft's future address is a proposal. A published permalink may
+use a query string or be missing. Verify current state and the connected
+site before exposing a public URL.
+
+| HTTP | Outcome | Meaning |
+| --- | --- | --- |
+| 200 | applied | This command committed. Only current state establishes present visibility. |
+| 200 | unknown | Observation found no receipt. Keep the write outstanding. |
+| 200 | cancelled | Resolution permanently blocked this command before it applied. |
+| 409 | refused | A folder or slug conflict left the child and redirects unchanged. The reason is `folder_conflict` or `slug_taken`. |
+| 409 | denied | Identity, ownership, revision, status or parent failed a precondition. Do not select another destination. |
+
+A changed write reusing a command ID returns a command conflict. A generic
+error, lost reply or failed transaction supplies no terminal evidence.
+Reconcile the same command through the original site before attempting
+another mutation. The plugin keeps non-autoloaded command records in the
+site's options table. InnoDB and the shared source and destination locks
+protect the mutation, redirect metadata, revision claims and receipt.

@@ -256,6 +256,11 @@ class Citecue_Ingest {
 			return new WP_Error( 'citecue_bad_json', __( 'Request body must be JSON.', 'citecue-ai-auto-fix' ), array( 'status' => 400 ) );
 		}
 
+		// Signatures cover the body, so a Page delivery body must never run
+		// through a route which ignores its additional preconditions.
+		if ( isset( $params['site_url'], $params['action'] ) ) {
+			return new WP_Error( 'citecue_invalid_operation', 'invalid_operation', array( 'status' => 400 ) );
+		}
 		if ( array_intersect( array( 'operation_id', 'command_id', 'expected_revision', 'managed_revision', 'action' ), array_keys( $params ) ) ) {
 			return ( new Citecue_Managed_Content( $this->plugin, $this ) )->handle( $params );
 		}
@@ -310,12 +315,14 @@ class Citecue_Ingest {
 	}
 
 	/**
-	 * Writes the legacy payload (the body of handle_legacy_content()).
+	 * Writes the legacy payload. The conditional route already owns both
+	 * locks and supplies the exact post ID checked under its row lock.
 	 *
-	 * @param array $params Payload.
+	 * @param array    $params    Payload.
+	 * @param int|null $locked_id Checked ID, zero for creation, null for a legacy lookup.
 	 * @return WP_REST_Response|WP_Error
 	 */
-	private function write_legacy_content( array $params ) {
+	public function write_legacy_content( array $params, $locked_id = null ) {
 		$external_id = isset( $params['external_id'] ) ? $this->sanitize_external_id( $params['external_id'] ) : '';
 		$title       = isset( $params['title'] ) ? sanitize_text_field( (string) $params['title'] ) : '';
 		$content_raw = isset( $params['content'] ) ? (string) $params['content'] : '';
@@ -341,7 +348,7 @@ class Citecue_Ingest {
 			$post_type = 'post'; // Configured default is 'product' but WooCommerce got deactivated.
 		}
 
-		$existing_id = $this->find_by_external_id( $external_id );
+		$existing_id = null === $locked_id ? $this->find_by_external_id( $external_id ) : $locked_id;
 		$force       = ! empty( $params['force'] );
 
 		// Products can also be matched by SKU, so pushes can enrich an
@@ -468,6 +475,9 @@ class Citecue_Ingest {
 				 */
 				$postarr = apply_filters( 'citecue_ingest_postarr', $postarr, $params );
 
+				if ( null !== $locked_id && ( (int) ( $postarr['ID'] ?? 0 ) !== $locked_id || 'page' !== $postarr['post_type'] || $status !== $postarr['post_status'] || ( $locked_id && ( isset( $postarr['post_parent'] ) || isset( $postarr['post_name'] ) ) ) ) ) {
+					return new WP_Error( 'citecue_destination_changed', 'destination_changed', array( 'status' => 409 ) );
+				}
 				$result = $existing_id ? wp_update_post( $postarr, true ) : wp_insert_post( $postarr, true );
 				if ( is_wp_error( $result ) ) {
 					Citecue_Page_Folders::remove( $created_folders );
@@ -475,6 +485,12 @@ class Citecue_Ingest {
 					return $result;
 				}
 				$post_id = (int) $result;
+				if ( null !== $locked_id ) {
+					wp_cache_delete( $post_id, 'posts' );
+					if ( ! $post_id || get_post_status( $post_id ) !== $status ) {
+						return new WP_Error( 'citecue_transaction_failed', 'transaction_failed', array( 'status' => 503 ) );
+					}
+				}
 			}
 		} finally {
 			$this->plugin->reporter->resume();
@@ -491,6 +507,8 @@ class Citecue_Ingest {
 			}
 		}
 
+		// Capture the stored Page before metadata hooks can change its text.
+		$stored_page = 'page' === $post_type ? get_post( $post_id ) : null;
 		update_post_meta( $post_id, '_citecue_external_id', $external_id );
 		update_post_meta( $post_id, '_citecue_synced_at', time() );
 		if ( isset( $params['source'] ) ) {
@@ -502,7 +520,10 @@ class Citecue_Ingest {
 
 		// Hash the content as stored (after WordPress filters), so the next
 		// push can tell "edited in WordPress" apart from "unchanged".
-		$stored = get_post( $post_id );
+		$stored = $stored_page ?? get_post( $post_id );
+		if ( $stored_page ) {
+			update_post_meta( $post_id, '_citecue_page_text_hash', Citecue_Status_Reporter::page_text_hash( $stored_page ) );
+		}
 		update_post_meta( $post_id, '_citecue_content_hash', md5( $stored ? $stored->post_content : '' ) );
 
 		// The push replaced the text and the status: nothing is waiting to be
@@ -562,7 +583,7 @@ class Citecue_Ingest {
 	 * @param int    $existing_id Post being updated, 0 for a new one.
 	 * @return string
 	 */
-	private function resolve_status( $requested, $existing_id ) {
+	public function resolve_status( $requested, $existing_id ) {
 		$rank = array(
 			'draft'   => 0,
 			'pending' => 1,
