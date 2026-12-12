@@ -366,7 +366,7 @@ class Citecue_Managed_Content {
 			return $this->error( 'external_id_conflict' );
 		}
 		$managed = get_post_meta( $id, '_citecue_managed', true );
-		$valid   = md5( $post->post_content ) === get_post_meta( $id, '_citecue_content_hash', true );
+		$valid   = '' !== (string) get_post_meta( $id, '_citecue_content_hash', true ) && ! Citecue_Status_Reporter::content_edited( $post );
 		if ( metadata_exists( 'post', $id, '_citecue_managed' ) ) {
 			$valid = $valid && is_array( $managed ) && isset( $managed['fingerprint'], $managed['operation_id'], $managed['managed_revision'] ) && self::owns( $post, $managed );
 			if ( $valid ) {
@@ -527,9 +527,11 @@ class Citecue_Managed_Content {
 	 * @return array|WP_Error
 	 */
 	private function write_page( $params, $current, $connection, &$report ) {
-		$id            = $current['post_id'] ?? 0;
-		self::$writing = true;
-		self::$target  = $id;
+		$id = $current['post_id'] ?? 0;
+		// Preserve the locked status decision across every subsequent hook.
+		$expected_status = 'move_private' === $params['action'] ? $current['status'] : $this->ingest->resolve_status( $params['status'], $id );
+		self::$writing   = true;
+		self::$target    = $id;
 		if ( 'move_private' === $params['action'] ) {
 			$occupied = Citecue_Page_Redirects::has_other_owner( $id, $current['permalink'] );
 			if ( null === $occupied ) {
@@ -556,10 +558,13 @@ class Citecue_Managed_Content {
 			$id = $written;
 		}
 		$after = $this->page_snapshot( $params['external_id'] );
-		if ( is_wp_error( $after ) || ! $after || $after['post_id'] !== $id || ! $after['ownership_valid'] || $after['operation_id'] !== $params['operation_id'] ) {
+		if ( is_wp_error( $after ) || ! $after || $after['status'] !== $expected_status || $after['post_id'] !== $id || ! $after['ownership_valid'] || $after['operation_id'] !== $params['operation_id'] ) {
 			return $this->error( 'transaction_failed', 503 );
 		}
-		if ( 'move_private' === $params['action'] && ! Citecue_Page_Redirects::complete( $current, $after ) ) {
+		if ( 'move_private' === $params['action'] && ( $after['parent_path'] !== $params['parent_path'] || $after['slug'] !== $params['slug'] || ! Citecue_Page_Redirects::complete( $current, $after ) ) ) {
+			return $this->error( 'transaction_failed', 503 );
+		}
+		if ( 'upsert' === $params['action'] && ! metadata_exists( 'post', $id, '_citecue_page_text_hash' ) ) {
 			return $this->error( 'transaction_failed', 503 );
 		}
 		if ( 'upsert' === $params['action'] && $current && ( $current['parent_path'] !== $after['parent_path'] || ( 'publish' === $current['status'] && $current['slug'] !== $after['slug'] ) ) ) {

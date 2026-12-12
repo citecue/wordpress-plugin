@@ -273,6 +273,16 @@ class Citecue_Status_Reporter {
 	}
 
 	/**
+	 * Page text protected independently of status, parent and slug changes.
+	 *
+	 * @param WP_Post $post Stored Page.
+	 * @return string
+	 */
+	public static function page_text_hash( $post ) {
+		return hash( 'sha256', wp_json_encode( array( $post->post_title, $post->post_excerpt, $post->post_content ) ) );
+	}
+
+	/**
 	 * Whether the post's text differs from what the last push stored: the same
 	 * hash test the content endpoint uses to refuse a push over an edit.
 	 *
@@ -282,6 +292,12 @@ class Citecue_Status_Reporter {
 	public static function content_edited( $post ) {
 		if ( ! $post ) {
 			return false;
+		}
+		// Older pushes stored only the body hash. Never derive a missing
+		// baseline from an observation or a move of a possibly edited Page.
+		if ( 'page' === $post->post_type && metadata_exists( 'post', $post->ID, '_citecue_page_text_hash' )
+			&& self::page_text_hash( $post ) !== get_post_meta( $post->ID, '_citecue_page_text_hash', true ) ) {
+			return true;
 		}
 		$last_hash = (string) get_post_meta( $post->ID, '_citecue_content_hash', true );
 		if ( '' === $last_hash ) {

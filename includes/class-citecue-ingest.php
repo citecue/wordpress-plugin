@@ -507,6 +507,8 @@ class Citecue_Ingest {
 			}
 		}
 
+		// Capture the stored Page before metadata hooks can change its text.
+		$stored_page = 'page' === $post_type ? get_post( $post_id ) : null;
 		update_post_meta( $post_id, '_citecue_external_id', $external_id );
 		update_post_meta( $post_id, '_citecue_synced_at', time() );
 		if ( isset( $params['source'] ) ) {
@@ -518,7 +520,10 @@ class Citecue_Ingest {
 
 		// Hash the content as stored (after WordPress filters), so the next
 		// push can tell "edited in WordPress" apart from "unchanged".
-		$stored = get_post( $post_id );
+		$stored = $stored_page ?? get_post( $post_id );
+		if ( $stored_page ) {
+			update_post_meta( $post_id, '_citecue_page_text_hash', Citecue_Status_Reporter::page_text_hash( $stored_page ) );
+		}
 		update_post_meta( $post_id, '_citecue_content_hash', md5( $stored ? $stored->post_content : '' ) );
 
 		// The push replaced the text and the status: nothing is waiting to be
@@ -578,7 +583,7 @@ class Citecue_Ingest {
 	 * @param int    $existing_id Post being updated, 0 for a new one.
 	 * @return string
 	 */
-	private function resolve_status( $requested, $existing_id ) {
+	public function resolve_status( $requested, $existing_id ) {
 		$rank = array(
 			'draft'   => 0,
 			'pending' => 1,
