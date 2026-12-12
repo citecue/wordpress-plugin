@@ -38,6 +38,24 @@ class Citecue_Page_Redirects {
 	}
 
 	/**
+	 * Lock the old address before moving. Even a trashed Page can still hold
+	 * redirect history. A read failure cannot prove a placement conflict.
+	 *
+	 * @param int         $post_id   Page being moved.
+	 * @param string|null $permalink Old Page address.
+	 * @return bool|null True for another owner, null on storage failure.
+	 */
+	public static function has_other_owner( $post_id, $permalink ) {
+		global $wpdb;
+		$path = self::history_path( $permalink );
+		if ( '' === $path ) {
+			return false;
+		}
+		$owner = $wpdb->get_var( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND post_id <> %d LIMIT 1 FOR UPDATE", self::key( $path ), $post_id ) );
+		return $wpdb->last_error ? null : null !== $owner;
+	}
+
+	/**
 	 * Check the persisted paths before the move receipt can commit. A metadata
 	 * filter can report success without writing, or another owner can conflict.
 	 *

@@ -531,6 +531,13 @@ class Citecue_Managed_Content {
 		self::$writing = true;
 		self::$target  = $id;
 		if ( 'move_private' === $params['action'] ) {
+			$occupied = Citecue_Page_Redirects::has_other_owner( $id, $current['permalink'] );
+			if ( null === $occupied ) {
+				return $this->error( 'transaction_failed', 503 );
+			}
+			if ( $occupied ) {
+				return $this->error( 'slug_taken' );
+			}
 			$move   = new Citecue_Page_Move( $this->plugin );
 			$result = $move->move_locked( $this->fresh_post( $id, true ), $params, $created, $changed, $report );
 		} elseif ( null !== $params['operation_id'] ) {

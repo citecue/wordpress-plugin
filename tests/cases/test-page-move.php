@@ -704,6 +704,30 @@ class Test_Citecue_Page_Move extends Citecue_Test_Case {
 		$this->assertFalse( metadata_exists( 'post', $id, $key ) );
 	}
 
+	public function test_private_move_refuses_another_pages_history_before_moving() {
+		$id       = $this->push( array( 'status' => 'draft' ) )->get_data()['post_id'];
+		$before   = $this->delivery( 'observe' )->get_data()['current'];
+		$path     = untrailingslashit( wp_parse_url( $before['permalink'], PHP_URL_PATH ) );
+		$key      = '_citecue_move_path_' . hash( 'sha256', $path );
+		$other_id = self::factory()->post->create(
+			array(
+				'post_status' => 'trash',
+				'post_type'   => 'page',
+			)
+		);
+		add_post_meta( $other_id, $key, $path );
+		$response = $this->delivery( 'move_private', 'occupied', $this->move_page( $before ) );
+		$this->assertSame( 409, $response->get_status() );
+		$result = $response->get_data();
+		$this->assertSame( 'refused', $result['outcome'] );
+		$this->assertSame( 'slug_taken', $result['reason'] );
+		$this->assertSame( $before, $result['current'] );
+		$this->assertSame( $result, $this->delivery( 'resolve', 'occupied' )->get_data() );
+		$this->assertFalse( metadata_exists( 'post', $id, $key ) );
+		$this->assertSame( $path, get_post_meta( $other_id, $key, true ) );
+		$this->assertNull( get_page_by_path( 'articles', OBJECT, 'page' ) );
+	}
+
 	public function test_delivery_rolls_back_silent_redirect_storage_failure() {
 		$id     = $this->push( array( 'status' => 'draft' ) )->get_data()['post_id'];
 		$before = $this->delivery( 'observe' )->get_data()['current'];
