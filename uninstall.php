@@ -22,6 +22,9 @@ delete_option( 'citecue_last_config_at' );
 delete_option( 'citecue_install_verified' );
 delete_option( 'citecue_report_given_up' );
 delete_option( 'citecue_report_not_before' );
+delete_option( 'citecue_index_pages' );
+delete_option( 'citecue_index_parked' );
+delete_option( 'citecue_folder_index_upgraded' );
 
 /*
  * One row per administrator and dismissed notice, stored through

@@ -4,9 +4,10 @@
  * slug check CiteCue runs before it mints a URL in a folder.
  *
  * A folder is an ordinary WordPress page hierarchy (`/resources/<slug>/`).
- * Missing levels are created as draft pages, so the folder stays off the
- * public site and out of menus until the customer chooses to publish it. An
- * existing page at a folder path is used as it is and never edited.
+ * Missing levels are created as draft pages, out of menus. The deepest level
+ * created holds the folder index block, and the folder index lifecycle
+ * publishes it once it has something to list; the levels above it stay
+ * drafts. An existing page at a folder path is used as it is and never edited.
  *
  * @package Citecue
  */
@@ -403,7 +404,8 @@ class Citecue_Page_Folders {
 	}
 
 	/**
-	 * Creates the missing folder levels as draft pages.
+	 * Creates the missing folder levels as draft pages. The deepest level it
+	 * creates holds the folder index block; earlier levels stay empty.
 	 *
 	 * @param array $plan   Result of plan().
 	 * @param int   $author Author for the folder pages.
@@ -413,15 +415,17 @@ class Citecue_Page_Folders {
 	public static function create( array $plan, $author, &$created = array() ) {
 		$created   = array();
 		$parent_id = (int) $plan['parent_id'];
-		foreach ( $plan['missing'] as $segment ) {
+		$last      = count( $plan['missing'] ) - 1;
+		foreach ( array_values( $plan['missing'] ) as $index => $segment ) {
 			$id = wp_insert_post(
 				array(
-					'post_type'   => 'page',
-					'post_status' => 'draft',
-					'post_title'  => ucwords( str_replace( '-', ' ', $segment ) ),
-					'post_name'   => $segment,
-					'post_parent' => $parent_id,
-					'post_author' => (int) $author,
+					'post_type'    => 'page',
+					'post_status'  => 'draft',
+					'post_title'   => ucwords( str_replace( '-', ' ', $segment ) ),
+					'post_name'    => $segment,
+					'post_parent'  => $parent_id,
+					'post_author'  => (int) $author,
+					'post_content' => $index === $last ? Citecue_Folder_Index::MARKUP : '',
 				),
 				true
 			);

@@ -47,6 +47,11 @@ class Test_Citecue_Capability_Refresh extends Citecue_Test_Case {
 		$this->assertNotContains( 'page_folders', $this->plugin->settings->active_delivery_capabilities() );
 	}
 
+	public function test_declares_folder_index_but_not_as_a_reconnect_capability() {
+		$this->assertTrue( $this->plugin->settings->declared_capabilities()['folder_index'] );
+		$this->assertNotContains( 'folder_index', $this->plugin->settings->active_delivery_capabilities() );
+	}
+
 	public function test_upgrade_from_page_folders_sends_moves_without_reconnect() {
 		$before = $this->plugin->settings->declared_capabilities();
 		unset( $before['page_move'] );

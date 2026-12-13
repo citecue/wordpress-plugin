@@ -475,6 +475,24 @@ class Test_Citecue_Lifecycle extends Citecue_Test_Case {
 	}
 
 	/**
+	 * The folder index keeps its page list, its parked list and its upgrade
+	 * marker in options; none of them may outlive the plugin.
+	 *
+	 * @return void
+	 */
+	public function test_uninstall_removes_folder_index_options() {
+		add_option( 'citecue_index_pages', array( 123 ), '', false );
+		add_option( 'citecue_index_parked', array( 456 ), '', false );
+		add_option( 'citecue_folder_index_upgraded', '1.10.0', '', false );
+
+		$this->run_uninstall();
+
+		$this->assertFalse( get_option( 'citecue_index_pages' ) );
+		$this->assertFalse( get_option( 'citecue_index_parked' ) );
+		$this->assertFalse( get_option( 'citecue_folder_index_upgraded' ) );
+	}
+
+	/**
 	 * Dismissals are one row per administrator, in a table nobody else cleans
 	 * up — so they go with everything else rather than outliving the plugin.
 	 *

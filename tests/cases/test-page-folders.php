@@ -147,6 +147,63 @@ class Test_Citecue_Page_Folders extends Citecue_Test_Case {
 	}
 
 	/**
+	 * The folder page holds the index block from its first push, through kses:
+	 * a signed push runs as no user, so the content filters are on.
+	 *
+	 * @return void
+	 */
+	public function test_a_created_folder_holds_the_index_block_through_kses() {
+		wp_set_current_user( 0 );
+		$this->assertNotFalse( has_filter( 'content_save_pre', 'wp_filter_post_kses' ) );
+
+		$response = $this->push( array( 'parent_path' => 'resources' ) );
+
+		$this->assertSame( 201, $response->get_status() );
+		$folder = get_post( get_post( $response->get_data()['post_id'] )->post_parent );
+		$this->assertSame( Citecue_Folder_Index::MARKUP, $folder->post_content );
+		$this->assertSame( 'draft', $folder->post_status );
+	}
+
+	/**
+	 * Only the deepest level becomes an index; the levels above it stay empty.
+	 *
+	 * @return void
+	 */
+	public function test_only_the_deepest_created_level_holds_the_index_block() {
+		$response = $this->push( array( 'parent_path' => 'resources/guides' ) );
+
+		$this->assertSame( 201, $response->get_status() );
+		$guide = get_post( get_post( $response->get_data()['post_id'] )->post_parent );
+		$root  = get_post( $guide->post_parent );
+		$this->assertSame( Citecue_Folder_Index::MARKUP, $guide->post_content );
+		$this->assertSame( '', $root->post_content );
+	}
+
+	/**
+	 * A level that already exists is never given the block.
+	 *
+	 * @return void
+	 */
+	public function test_an_existing_level_is_not_given_the_index_block() {
+		$root = self::factory()->post->create(
+			array(
+				'post_type'    => 'page',
+				'post_status'  => 'draft',
+				'post_name'    => 'resources',
+				'post_content' => '',
+			)
+		);
+
+		$response = $this->push( array( 'parent_path' => 'resources/guides' ) );
+
+		$this->assertSame( 201, $response->get_status() );
+		$guide = get_post( get_post( $response->get_data()['post_id'] )->post_parent );
+		$this->assertSame( $root, (int) $guide->post_parent );
+		$this->assertSame( Citecue_Folder_Index::MARKUP, $guide->post_content );
+		$this->assertSame( '', get_post( $root )->post_content );
+	}
+
+	/**
 	 * @return void
 	 */
 	public function test_an_update_never_changes_the_parent() {
