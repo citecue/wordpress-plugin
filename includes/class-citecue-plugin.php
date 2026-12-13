@@ -104,6 +104,8 @@ final class Citecue_Plugin {
 		( new Citecue_Proxy( $this ) )->register();
 		( new Citecue_Seo_Head( $this ) )->register();
 		( new Citecue_Ingest( $this ) )->register();
+		( new Citecue_Folder_Index_Front() )->register();
+		( new Citecue_Folder_Index_Lifecycle() )->register();
 
 		if ( is_admin() ) {
 			( new Citecue_Admin( $this ) )->register();
@@ -188,6 +190,8 @@ final class Citecue_Plugin {
 		// capability map reaches CiteCue from WP-Cron, not a visitor's request.
 		$this->connect->maybe_schedule_capability_refresh();
 
+		Citecue_Folder_Index_Lifecycle::maybe_upgrade();
+
 		if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
 			wp_schedule_event( time() + MINUTE_IN_SECONDS, 'daily', self::CRON_HOOK );
 		}
@@ -237,6 +241,9 @@ final class Citecue_Plugin {
 
 		// Marks left from before a deactivation get their drain back.
 		self::instance()->reporter->ensure_drain_scheduled();
+
+		// Index pages drafted by the last deactivation come back.
+		Citecue_Folder_Index_Lifecycle::unpark();
 	}
 
 	/**
@@ -255,5 +262,8 @@ final class Citecue_Plugin {
 		// arguments match the ones passed, and every one of these carries its
 		// own URL, so an argument-less call would clear none of them.
 		wp_unschedule_hook( Citecue_Seo_Head::REFRESH_HOOK );
+
+		// Without the plugin the index block renders nothing: draft the pages.
+		Citecue_Folder_Index_Lifecycle::park();
 	}
 }

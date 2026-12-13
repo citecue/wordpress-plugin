@@ -513,6 +513,10 @@ class Citecue_Ingest {
 		update_post_meta( $post_id, '_citecue_synced_at', time() );
 		if ( isset( $params['source'] ) ) {
 			update_post_meta( $post_id, '_citecue_source', sanitize_text_field( (string) $params['source'] ) );
+			// Marks Calendar articles so the folder index finds them by meta key.
+			if ( 0 === strpos( (string) $params['source'], 'citecue_calendar:' ) ) {
+				update_post_meta( $post_id, '_citecue_calendar', 1 );
+			}
 		}
 		if ( isset( $params['meta_description'] ) ) {
 			update_post_meta( $post_id, '_citecue_meta_description', sanitize_text_field( (string) $params['meta_description'] ) );
