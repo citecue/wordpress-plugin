@@ -190,7 +190,7 @@ The plugin folder is now citecue-ai-auto-fix. If you installed 1.0.0 by uploadin
 == Changelog ==
 
 = 1.10.0 =
-* Your CiteCue folder (for example /articles/) now shows an index of its published pages once there is something to list. Draft or delete that page in WordPress to turn it off.
+* Your CiteCue folder (for example /articles/) now shows an index of its published pages once there is something to list. To turn it off, switch that page to Draft in WordPress. Don't trash or delete it: that moves the pages under it to new addresses.
 
 = 1.9.0 =
 * CiteCue can now place eligible WordPress Pages in your chosen folder and verify that the Page and its old-address redirects were saved correctly.
