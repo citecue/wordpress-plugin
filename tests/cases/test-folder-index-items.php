@@ -261,4 +261,38 @@ class Test_Citecue_Folder_Index_Items extends Citecue_Folder_Index_Test_Case {
 
 		$this->assertSame( array( 5, 7 ), Citecue_Folder_Index::index_pages() );
 	}
+
+	/**
+	 * @return void
+	 */
+	public function test_page_zero_or_a_non_page_lists_nothing() {
+		$this->create_answer_page( 0, 'top-level', '2026-11-01 10:00:00' );
+		$post = self::factory()->post->create();
+
+		$this->assertSame( array(), Citecue_Folder_Index::listed_items( 0 )['items'] );
+		$this->assertSame( array(), Citecue_Folder_Index::listed_items( $post )['items'] );
+		$this->assertSame( array(), Citecue_Folder_Index::listed_items( 999999 )['items'] );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_list_is_worked_out_once_per_request_until_reset() {
+		$folder = $this->create_folder_page();
+		$this->create_answer_page( $folder, 'one', '2026-11-01 10:00:00' );
+		$queries = 0;
+		$count   = function ( $sql ) use ( &$queries ) {
+			++$queries;
+			return $sql;
+		};
+
+		Citecue_Folder_Index::listed_items( $folder, 0, 20 );
+		add_filter( 'query', $count );
+		Citecue_Folder_Index::listed_items( $folder, 0, 20 );
+		remove_filter( 'query', $count );
+
+		$this->assertSame( 0, $queries );
+		$this->assertSame( 20, Citecue_Folder_Index::PER_PAGE );
+		$this->assertSame( 500, Citecue_Folder_Index::MAX_PAGE );
+	}
 }

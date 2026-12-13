@@ -57,6 +57,15 @@ foreach ( $citecue_site_ids as $citecue_site_id ) {
 	foreach ( $citecue_dismissal_keys as $citecue_dismissal_key ) {
 		delete_metadata( 'user', 0, $wpdb->get_blog_prefix( $citecue_site_id ) . $citecue_dismissal_key, '', true );
 	}
+
+	// The folder index options live in each site's own options table.
+	if ( null !== $citecue_site_id ) {
+		switch_to_blog( (int) $citecue_site_id );
+		delete_option( 'citecue_index_pages' );
+		delete_option( 'citecue_index_parked' );
+		delete_option( 'citecue_folder_index_upgraded' );
+		restore_current_blog();
+	}
 }
 
 unset( $citecue_dismissal_key, $citecue_dismissal_keys, $citecue_site_ids, $citecue_site_id );

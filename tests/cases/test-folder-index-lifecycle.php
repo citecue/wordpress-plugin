@@ -629,10 +629,30 @@ class Test_Citecue_Folder_Index_Lifecycle extends Citecue_Folder_Index_Test_Case
 		$this->assertSame( 'draft', $this->status( $fixture['folder'] ) );
 
 		$this->release_locks();
+		delete_transient( Citecue_Folder_Index_Lifecycle::UPGRADE_RETRY_TRANSIENT );
 		Citecue_Folder_Index_Lifecycle::maybe_upgrade();
 
 		$this->assertSame( 'publish', $this->status( $fixture['folder'] ) );
 		$this->assertNotFalse( get_option( Citecue_Folder_Index_Lifecycle::UPGRADED_OPTION ) );
+	}
+
+	/**
+	 * A busy lock is not retried on every visitor request.
+	 *
+	 * @return void
+	 */
+	public function test_a_busy_upgrade_sets_a_retry_transient_and_the_next_call_does_nothing() {
+		$fixture = $this->create_legacy_site();
+		$this->hold_lock( 'articles' );
+
+		Citecue_Folder_Index_Lifecycle::maybe_upgrade();
+		$this->assertNotFalse( get_transient( Citecue_Folder_Index_Lifecycle::UPGRADE_RETRY_TRANSIENT ) );
+
+		$this->release_locks();
+		Citecue_Folder_Index_Lifecycle::maybe_upgrade();
+
+		$this->assertSame( 'draft', $this->status( $fixture['folder'] ) );
+		$this->assertFalse( get_option( Citecue_Folder_Index_Lifecycle::UPGRADED_OPTION ) );
 	}
 
 	/**
@@ -735,5 +755,115 @@ class Test_Citecue_Folder_Index_Lifecycle extends Citecue_Folder_Index_Test_Case
 
 		$this->assertSame( 'publish', $this->status( $folder ) );
 		$this->assertSame( array(), get_option( Citecue_Folder_Index::OPTION_PARKED, array() ) );
+	}
+
+	/**
+	 * A page the customer edited while the plugin was off is theirs.
+	 *
+	 * @return void
+	 */
+	public function test_a_parked_page_edited_meanwhile_is_not_republished_on_activation() {
+		$edited = $this->create_published_index()['folder'];
+		$locked = $this->create_folder_page( 'guides' );
+		$this->create_answer_page( $locked, 'g1', '2026-11-01 10:00:00' );
+		Citecue_Folder_Index_Lifecycle::sweep();
+		$this->assertSame( 'publish', $this->status( $locked ) );
+
+		Citecue_Folder_Index_Lifecycle::park();
+		wp_update_post(
+			array(
+				'ID'           => $edited,
+				'post_content' => '<p>Our own list.</p>',
+			)
+		);
+		wp_update_post(
+			array(
+				'ID'            => $locked,
+				'post_password' => 'secret',
+			)
+		);
+
+		Citecue_Plugin::activate();
+
+		$this->assertSame( 'draft', $this->status( $edited ) );
+		$this->assertSame( 'draft', $this->status( $locked ) );
+		$this->assertFalse( get_option( Citecue_Folder_Index::OPTION_PARKED ) );
+	}
+
+	/**
+	 * A write another folder's sweep made since this request cached the option
+	 * is merged, not overwritten: the option is re-read from its row under the
+	 * option lock.
+	 *
+	 * @return void
+	 */
+	public function test_recording_an_index_keeps_ids_another_request_wrote() {
+		$a = $this->create_folder_page( 'articles' );
+		$this->create_answer_page( $a, 'a1', '2026-11-01 10:00:00' );
+		update_option( Citecue_Folder_Index::OPTION_PAGES, array( 111 ) );
+		// A stale options cache, as in a request that loaded before the other write.
+		wp_cache_set( Citecue_Folder_Index::OPTION_PAGES, array( 111 ), 'options' );
+		global $wpdb;
+		$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s", maybe_serialize( array( 111, 222 ) ), Citecue_Folder_Index::OPTION_PAGES ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+
+		Citecue_Folder_Index_Lifecycle::sweep();
+
+		$pages = Citecue_Folder_Index::index_pages();
+		$this->assertContains( 111, $pages );
+		$this->assertContains( 222, $pages );
+		$this->assertContains( $a, $pages );
+		$this->assertSame( 'publish', $this->status( $a ) );
+	}
+
+	/**
+	 * The option lock is held while the option is written, and released after.
+	 *
+	 * @return void
+	 */
+	public function test_a_busy_option_lock_leaves_the_page_a_draft() {
+		$a = $this->create_folder_page( 'articles' );
+		$this->create_answer_page( $a, 'a1', '2026-11-01 10:00:00' );
+		$this->hold_lock( Citecue_Folder_Index_Lifecycle::OPTION_LOCK );
+		$this->capture_log();
+
+		Citecue_Folder_Index_Lifecycle::sweep();
+
+		$this->assertSame( 'draft', $this->status( $a ) );
+		$this->assertNotContains( $a, Citecue_Folder_Index::index_pages() );
+	}
+
+	/**
+	 * A network deactivation parks the index of every site, and a network
+	 * activation brings them back.
+	 *
+	 * @group multisite
+	 * @return void
+	 */
+	public function test_network_wide_deactivation_parks_every_site_and_activation_restores_them() {
+		if ( ! is_multisite() ) {
+			$this->markTestSkipped( 'Requires a multisite install.' );
+		}
+
+		$other = self::factory()->blog->create();
+		switch_to_blog( $other );
+		Citecue_Folder_Index::reset();
+		$folder = $this->create_folder_page( 'articles' );
+		$this->create_answer_page( $folder, 'a1', '2026-11-01 10:00:00' );
+		Citecue_Folder_Index_Lifecycle::sweep();
+		$this->assertSame( 'publish', $this->status( $folder ) );
+		restore_current_blog();
+		Citecue_Folder_Index::reset();
+
+		Citecue_Plugin::deactivate( true );
+
+		switch_to_blog( $other );
+		$this->assertSame( 'draft', $this->status( $folder ) );
+		restore_current_blog();
+
+		Citecue_Plugin::activate( true );
+
+		switch_to_blog( $other );
+		$this->assertSame( 'publish', $this->status( $folder ) );
+		restore_current_blog();
 	}
 }

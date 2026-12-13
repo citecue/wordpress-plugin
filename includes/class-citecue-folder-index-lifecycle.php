@@ -25,6 +25,17 @@ class Citecue_Folder_Index_Lifecycle {
 	const UPGRADED_OPTION = 'citecue_folder_index_upgraded';
 
 	/**
+	 * Transient: a sweep found a folder lock busy; the upgrade waits a minute.
+	 */
+	const UPGRADE_RETRY_TRANSIENT = 'citecue_folder_index_upgrade_retry';
+
+	/**
+	 * Lock name for the read-modify-write of the index options, which the
+	 * per-folder locks do not cover.
+	 */
+	const OPTION_LOCK = '__citecue_index_option';
+
+	/**
 	 * Whether this request asked for a sweep.
 	 *
 	 * @var bool
@@ -59,6 +70,8 @@ class Citecue_Folder_Index_Lifecycle {
 	 * @return void
 	 */
 	public static function on_transition_post_status( $new_status, $old_status, $post ) {
+		// What a list holds changed: forget the memoised lists.
+		Citecue_Folder_Index::reset();
 		if ( 'publish' !== $new_status || ! $post instanceof WP_Post || ! in_array( $post->post_type, array( 'post', 'page' ), true ) ) {
 			return;
 		}
@@ -174,13 +187,23 @@ class Citecue_Folder_Index_Lifecycle {
 	 * @return void
 	 */
 	private static function publish_once( $id ) {
-		$pages   = Citecue_Folder_Index::index_pages();
-		$pages[] = (int) $id;
-		wp_cache_delete( Citecue_Folder_Index::OPTION_PAGES, 'options' );
-		update_option( Citecue_Folder_Index::OPTION_PAGES, array_values( array_unique( $pages ) ) );
+		$recorded = false;
+		$lock     = Citecue_Page_Folders::acquire_lock( self::OPTION_LOCK );
+		if ( false !== $lock ) {
+			try {
+				// Read again under the option lock: another folder may have written meanwhile.
+				$pages   = Citecue_Folder_Index::index_pages();
+				$pages[] = (int) $id;
+				wp_cache_delete( Citecue_Folder_Index::OPTION_PAGES, 'options' );
+				update_option( Citecue_Folder_Index::OPTION_PAGES, array_values( array_unique( $pages ) ) );
+				$recorded = in_array( (int) $id, Citecue_Folder_Index::index_pages(), true );
+			} finally {
+				Citecue_Page_Folders::release_lock( $lock );
+			}
+		}
 
 		// Never publish a page the option does not hold: it could be published again.
-		if ( ! in_array( (int) $id, Citecue_Folder_Index::index_pages(), true ) ) {
+		if ( ! $recorded ) {
 			self::log( sprintf( 'CiteCue: could not record folder index page %d; it stays a draft.', $id ) );
 			return;
 		}
@@ -209,7 +232,7 @@ class Citecue_Folder_Index_Lifecycle {
 	 * @return void
 	 */
 	public static function maybe_upgrade() {
-		if ( get_option( self::UPGRADED_OPTION ) || wp_installing() ) {
+		if ( get_option( self::UPGRADED_OPTION ) || wp_installing() || get_transient( self::UPGRADE_RETRY_TRANSIENT ) ) {
 			return;
 		}
 
@@ -228,9 +251,12 @@ class Citecue_Folder_Index_Lifecycle {
 			);
 		}
 
-		if ( ! self::sweep() ) {
-			update_option( self::UPGRADED_OPTION, 1 );
+		if ( self::sweep() ) {
+			// A folder lock was busy: do not pay its spin on every request.
+			set_transient( self::UPGRADE_RETRY_TRANSIENT, 1, MINUTE_IN_SECONDS );
+			return;
 		}
+		update_option( self::UPGRADED_OPTION, 1 );
 	}
 
 	/**
@@ -268,59 +294,79 @@ class Citecue_Folder_Index_Lifecycle {
 	 * @return void
 	 */
 	public static function park() {
-		$parked = get_option( Citecue_Folder_Index::OPTION_PARKED, array() );
-		$parked = is_array( $parked ) ? array_map( 'intval', $parked ) : array();
+		$lock = Citecue_Page_Folders::acquire_lock( self::OPTION_LOCK );
+		try {
+			$parked = get_option( Citecue_Folder_Index::OPTION_PARKED, array() );
+			$parked = is_array( $parked ) ? array_map( 'intval', $parked ) : array();
 
-		foreach ( Citecue_Folder_Index::index_pages() as $id ) {
-			$post = get_post( $id );
-			if ( ! $post || 'page' !== $post->post_type || 'publish' !== $post->post_status || ! has_block( Citecue_Folder_Index::BLOCK, $post ) ) {
-				continue;
+			foreach ( Citecue_Folder_Index::index_pages() as $id ) {
+				$post = get_post( $id );
+				if ( ! $post || 'page' !== $post->post_type || 'publish' !== $post->post_status || ! has_block( Citecue_Folder_Index::BLOCK, $post ) ) {
+					continue;
+				}
+				$result = wp_update_post(
+					array(
+						'ID'          => (int) $id,
+						'post_status' => 'draft',
+					),
+					true
+				);
+				if ( is_wp_error( $result ) ) {
+					self::log( sprintf( 'CiteCue: could not draft folder index page %d on deactivation (%s).', $id, $result->get_error_message() ) );
+					continue;
+				}
+				$parked[] = (int) $id;
 			}
-			$result = wp_update_post(
-				array(
-					'ID'          => (int) $id,
-					'post_status' => 'draft',
-				),
-				true
-			);
-			if ( is_wp_error( $result ) ) {
-				self::log( sprintf( 'CiteCue: could not draft folder index page %d on deactivation (%s).', $id, $result->get_error_message() ) );
-				continue;
-			}
-			$parked[] = (int) $id;
-		}
 
-		$parked = array_values( array_unique( $parked ) );
-		if ( $parked ) {
-			update_option( Citecue_Folder_Index::OPTION_PARKED, $parked, false );
+			$parked = array_values( array_unique( $parked ) );
+			if ( $parked ) {
+				wp_cache_delete( Citecue_Folder_Index::OPTION_PARKED, 'options' );
+				update_option( Citecue_Folder_Index::OPTION_PARKED, $parked, false );
+			}
+		} finally {
+			if ( false !== $lock ) {
+				Citecue_Page_Folders::release_lock( $lock );
+			}
 		}
 	}
 
 	/**
-	 * Republishes the parked index pages that are still drafts on activation,
-	 * and forgets the list.
+	 * Republishes the parked index pages that are still untouched drafts on
+	 * activation, and forgets the list.
+	 *
+	 * A page the customer changed while the plugin was off (the block removed,
+	 * a password set, published or trashed) is theirs: it is left as it is.
 	 *
 	 * @return void
 	 */
 	public static function unpark() {
-		$parked = get_option( Citecue_Folder_Index::OPTION_PARKED, array() );
-		foreach ( is_array( $parked ) ? $parked : array() as $id ) {
-			$post = get_post( (int) $id );
-			if ( ! $post || 'page' !== $post->post_type || 'draft' !== $post->post_status ) {
-				continue;
+		$lock = Citecue_Page_Folders::acquire_lock( self::OPTION_LOCK );
+		try {
+			wp_cache_delete( Citecue_Folder_Index::OPTION_PARKED, 'options' );
+			$parked = get_option( Citecue_Folder_Index::OPTION_PARKED, array() );
+			foreach ( is_array( $parked ) ? $parked : array() as $id ) {
+				$post = get_post( (int) $id );
+				if ( ! $post || 'page' !== $post->post_type || 'draft' !== $post->post_status
+					|| '' !== (string) $post->post_password || ! has_block( Citecue_Folder_Index::BLOCK, $post ) ) {
+					continue;
+				}
+				$result = wp_update_post(
+					array(
+						'ID'          => (int) $id,
+						'post_status' => 'publish',
+					),
+					true
+				);
+				if ( is_wp_error( $result ) ) {
+					self::log( sprintf( 'CiteCue: could not republish folder index page %d on activation (%s).', $id, $result->get_error_message() ) );
+				}
 			}
-			$result = wp_update_post(
-				array(
-					'ID'          => (int) $id,
-					'post_status' => 'publish',
-				),
-				true
-			);
-			if ( is_wp_error( $result ) ) {
-				self::log( sprintf( 'CiteCue: could not republish folder index page %d on activation (%s).', $id, $result->get_error_message() ) );
+			delete_option( Citecue_Folder_Index::OPTION_PARKED );
+		} finally {
+			if ( false !== $lock ) {
+				Citecue_Page_Folders::release_lock( $lock );
 			}
 		}
-		delete_option( Citecue_Folder_Index::OPTION_PARKED );
 	}
 
 	/**

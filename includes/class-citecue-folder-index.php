@@ -45,11 +45,23 @@ class Citecue_Folder_Index {
 	const PER_PAGE = 20;
 
 	/**
+	 * Highest index page number served. Anything above is past the end.
+	 */
+	const MAX_PAGE = 500;
+
+	/**
 	 * The current folder for this request, once worked out.
 	 *
 	 * @var int|null
 	 */
 	private static $current = null;
+
+	/**
+	 * The listed_items() results already worked out, by page, offset and limit.
+	 *
+	 * @var array
+	 */
+	private static $memo = array();
 
 	/**
 	 * Forgets what this request has worked out.
@@ -58,6 +70,7 @@ class Citecue_Folder_Index {
 	 */
 	public static function reset() {
 		self::$current = null;
+		self::$memo    = array();
 	}
 
 	/**
@@ -76,8 +89,25 @@ class Citecue_Folder_Index {
 		$page_id = (int) $page_id;
 		$offset  = max( 0, (int) $offset );
 		$limit   = max( 1, (int) $limit );
-		$fetch   = $offset + $limit + 1;
+		$key     = $page_id . ':' . $offset . ':' . $limit;
 
+		if ( isset( self::$memo[ $key ] ) ) {
+			return self::$memo[ $key ];
+		}
+
+		// Only a page lists anything: 0 or a non-page is not a folder.
+		$folder = $page_id > 0 ? get_post( $page_id ) : null;
+		if ( ! $folder instanceof WP_Post || 'page' !== $folder->post_type ) {
+			self::$memo[ $key ] = array(
+				'items'    => array(),
+				'has_more' => false,
+			);
+			return self::$memo[ $key ];
+		}
+
+		$fetch = $offset + $limit + 1;
+
+		// IDs only: nothing before the requested slice is loaded as a post.
 		$base = array(
 			'post_status'            => 'publish',
 			'has_password'           => false,
@@ -85,13 +115,15 @@ class Citecue_Folder_Index {
 				'date' => 'DESC',
 				'ID'   => 'DESC',
 			),
+			'fields'                 => 'ids',
 			'posts_per_page'         => $fetch,
 			'no_found_rows'          => true,
 			'ignore_sticky_posts'    => true,
 			'update_post_term_cache' => false,
+			'update_post_meta_cache' => false,
 		);
 
-		$children = ( new WP_Query(
+		$ids = ( new WP_Query(
 			array_merge(
 				$base,
 				array(
@@ -101,8 +133,7 @@ class Citecue_Folder_Index {
 			)
 		) )->posts;
 
-		$calendar = array();
-		if ( $page_id > 0 && self::current_folder() === $page_id ) {
+		if ( self::current_folder() === $page_id ) {
 			$calendar = ( new WP_Query(
 				array_merge(
 					$base,
@@ -113,21 +144,41 @@ class Citecue_Folder_Index {
 					)
 				)
 			) )->posts;
+			$ids      = array_merge( $ids, $calendar );
 		}
 
-		$merged = array_merge( $children, $calendar );
+		$ids   = array_values( array_unique( array_map( 'intval', $ids ) ) );
+		$dates = array();
+		if ( $ids ) {
+			global $wpdb;
+			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery -- IDs cast to int above; dates only, so the merge orders without loading posts.
+			$rows = $wpdb->get_results( "SELECT ID, post_date FROM {$wpdb->posts} WHERE ID IN ( " . implode( ',', $ids ) . ' )' );
+			// phpcs:enable
+			foreach ( $rows as $row ) {
+				$dates[ (int) $row->ID ] = (string) $row->post_date;
+			}
+		}
 		usort(
-			$merged,
-			static function ( $a, $b ) {
-				$by_date = strcmp( $b->post_date, $a->post_date );
-				return 0 !== $by_date ? $by_date : (int) $b->ID - (int) $a->ID;
+			$ids,
+			static function ( $a, $b ) use ( $dates ) {
+				$by_date = strcmp( isset( $dates[ $b ] ) ? $dates[ $b ] : '', isset( $dates[ $a ] ) ? $dates[ $a ] : '' );
+				return 0 !== $by_date ? $by_date : $b - $a;
 			}
 		);
 
-		return array(
-			'items'    => array_slice( $merged, $offset, $limit ),
-			'has_more' => count( $merged ) > $offset + $limit,
+		$items = array();
+		foreach ( array_slice( $ids, $offset, $limit ) as $id ) {
+			$post = get_post( $id );
+			if ( $post instanceof WP_Post ) {
+				$items[] = $post;
+			}
+		}
+
+		self::$memo[ $key ] = array(
+			'items'    => $items,
+			'has_more' => count( $ids ) > $offset + $limit,
 		);
+		return self::$memo[ $key ];
 	}
 
 	/**

@@ -138,6 +138,23 @@ class Test_Citecue_Folder_Index_Front extends Citecue_Folder_Index_Test_Case {
 	}
 
 	/**
+	 * A page number above the cap is past the end.
+	 *
+	 * @return void
+	 */
+	public function test_a_huge_page_number_is_404() {
+		$folder = $this->create_folder_page();
+		$this->create_answer_page( $folder, 'one', '2026-11-01 10:00:00' );
+		$this->publish_index( $folder );
+		$this->visit( $folder, Citecue_Folder_Index::MAX_PAGE + 1 );
+		$this->assertTrue( is_404() );
+		$this->assertSame( '', $this->render( $folder ) );
+		$this->visit( $folder, 100000 );
+		$this->assertTrue( is_404() );
+		$this->assertSame( 500, Citecue_Folder_Index::MAX_PAGE );
+	}
+
+	/**
 	 * @return void
 	 */
 	public function test_past_the_end_is_404() {

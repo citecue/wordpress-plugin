@@ -143,12 +143,26 @@ class Citecue_Folder_Index_Front {
 			return;
 		}
 
+		if ( $this->page_number() > Citecue_Folder_Index::MAX_PAGE ) {
+			$this->set_not_found();
+			return;
+		}
+
 		$offset = ( $this->page_number() - 1 ) * Citecue_Folder_Index::PER_PAGE;
 		$list   = Citecue_Folder_Index::listed_items( $id, $offset, Citecue_Folder_Index::PER_PAGE );
 		if ( ! empty( $list['items'] ) ) {
 			return;
 		}
 
+		$this->set_not_found();
+	}
+
+	/**
+	 * Marks the request as a 404.
+	 *
+	 * @return void
+	 */
+	private function set_not_found() {
 		global $wp_query;
 		$wp_query->set_404();
 		status_header( 404 );
@@ -182,7 +196,10 @@ class Citecue_Folder_Index_Front {
 
 		$per    = Citecue_Folder_Index::PER_PAGE;
 		$number = $this->page_number();
-		$list   = Citecue_Folder_Index::listed_items( $page_id, ( $number - 1 ) * $per, $per );
+		if ( $number > Citecue_Folder_Index::MAX_PAGE ) {
+			return '';
+		}
+		$list = Citecue_Folder_Index::listed_items( $page_id, ( $number - 1 ) * $per, $per );
 		if ( empty( $list['items'] ) ) {
 			return '';
 		}

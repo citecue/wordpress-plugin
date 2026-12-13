@@ -229,9 +229,10 @@ final class Citecue_Plugin {
 	/**
 	 * Activation: schedule the sync and pre-generate the ingest secret.
 	 *
+	 * @param bool $network_wide Whether a multisite network activation.
 	 * @return void
 	 */
-	public static function activate() {
+	public static function activate( $network_wide = false ) {
 		if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
 			wp_schedule_event( time() + MINUTE_IN_SECONDS, 'daily', self::CRON_HOOK );
 		}
@@ -243,15 +244,45 @@ final class Citecue_Plugin {
 		self::instance()->reporter->ensure_drain_scheduled();
 
 		// Index pages drafted by the last deactivation come back.
-		Citecue_Folder_Index_Lifecycle::unpark();
+		self::for_each_site( $network_wide, array( 'Citecue_Folder_Index_Lifecycle', 'unpark' ) );
+	}
+
+	/**
+	 * Runs a callback on this site, or on every site of the network for a
+	 * network-wide (de)activation.
+	 *
+	 * @param bool     $network_wide Whether the (de)activation is network-wide.
+	 * @param callable $callback     Callback, no arguments.
+	 * @return void
+	 */
+	private static function for_each_site( $network_wide, $callback ) {
+		if ( ! $network_wide || ! is_multisite() ) {
+			call_user_func( $callback );
+			return;
+		}
+		$sites = get_sites(
+			array(
+				'fields' => 'ids',
+				'number' => 0,
+			)
+		);
+		foreach ( $sites as $site_id ) {
+			switch_to_blog( (int) $site_id );
+			try {
+				call_user_func( $callback );
+			} finally {
+				restore_current_blog();
+			}
+		}
 	}
 
 	/**
 	 * Deactivation: clear the cron.
 	 *
+	 * @param bool $network_wide Whether a multisite network deactivation.
 	 * @return void
 	 */
-	public static function deactivate() {
+	public static function deactivate( $network_wide = false ) {
 		wp_clear_scheduled_hook( self::CRON_HOOK );
 		// Pending status reports stay marked on their posts; activate() and the
 		// daily sync schedule the drain again, and they are sent then.
@@ -264,6 +295,6 @@ final class Citecue_Plugin {
 		wp_unschedule_hook( Citecue_Seo_Head::REFRESH_HOOK );
 
 		// Without the plugin the index block renders nothing: draft the pages.
-		Citecue_Folder_Index_Lifecycle::park();
+		self::for_each_site( $network_wide, array( 'Citecue_Folder_Index_Lifecycle', 'park' ) );
 	}
 }
