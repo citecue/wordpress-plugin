@@ -169,8 +169,8 @@ class Citecue_Folder_Index_Lifecycle {
 		if ( ! $post || 'page' !== $post->post_type || 'draft' !== $post->post_status ) {
 			return false;
 		}
-		// A draft the customer edited in any way is theirs.
-		if ( Citecue_Folder_Index::MARKUP !== $post->post_content || '' !== (string) $post->post_password ) {
+		// A draft the customer edited in any way, or ever published, is theirs.
+		if ( Citecue_Folder_Index::MARKUP !== $post->post_content || '' !== (string) $post->post_password || ! self::never_published( $post ) ) {
 			return false;
 		}
 		if ( in_array( (int) $id, Citecue_Folder_Index::index_pages(), true ) ) {
@@ -178,6 +178,19 @@ class Citecue_Folder_Index_Lifecycle {
 		}
 		$listed = Citecue_Folder_Index::listed_items( $id, 0, 1 );
 		return ! empty( $listed['items'] );
+	}
+
+	/**
+	 * Whether a draft has never been published. WordPress keeps a draft's GMT
+	 * date at zero until its first publish and keeps it after the page is
+	 * switched back to Draft, so a page the customer published and then
+	 * drafted is not mistaken for the plugin's untouched folder draft.
+	 *
+	 * @param WP_Post $post Page.
+	 * @return bool
+	 */
+	private static function never_published( $post ) {
+		return '0000-00-00 00:00:00' === (string) $post->post_date_gmt;
 	}
 
 	/**
@@ -226,8 +239,9 @@ class Citecue_Folder_Index_Lifecycle {
 	 * Backfills `_citecue_calendar`, gives each empty deepest-level folder
 	 * draft (as the plugin created it) the index block, and sweeps. Done only
 	 * after a sweep that skipped no folder, so a busy lock retries on a later
-	 * request. A draft the customer wrote into and a folder page already
-	 * published (by the customer) are left alone.
+	 * request. A draft the customer wrote into, a folder page already
+	 * published (by the customer) and a draft that was ever published are
+	 * left alone.
 	 *
 	 * @return void
 	 */
@@ -240,7 +254,7 @@ class Citecue_Folder_Index_Lifecycle {
 
 		foreach ( Citecue_Folder_Index::deepest_folder_pages() as $id ) {
 			$post = get_post( $id );
-			if ( ! $post || 'page' !== $post->post_type || 'draft' !== $post->post_status || '' !== trim( $post->post_content ) ) {
+			if ( ! $post || 'page' !== $post->post_type || 'draft' !== $post->post_status || '' !== trim( $post->post_content ) || ! self::never_published( $post ) ) {
 				continue;
 			}
 			wp_update_post(

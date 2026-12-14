@@ -414,6 +414,25 @@ class Test_Citecue_Folder_Index_Lifecycle extends Citecue_Folder_Index_Test_Case
 	}
 
 	/**
+	 * A folder page the customer published and switched back to Draft is
+	 * theirs, even with the block still in it: it is never published.
+	 *
+	 * @return void
+	 */
+	public function test_a_folder_page_the_customer_published_then_drafted_is_never_published() {
+		$folder = $this->create_folder_page( 'articles' );
+		wp_update_post( array( 'ID' => $folder, 'post_status' => 'publish' ) );
+		wp_update_post( array( 'ID' => $folder, 'post_status' => 'draft' ) );
+		$this->create_answer_page( $folder, 'answer-1', '2026-11-01 10:00:00' );
+
+		$this->end_request();
+		Citecue_Folder_Index_Lifecycle::sweep();
+
+		$this->assertSame( 'draft', $this->status( $folder ) );
+		$this->assertSame( array(), Citecue_Folder_Index::index_pages() );
+	}
+
+	/**
 	 * @return void
 	 */
 	public function test_a_draft_that_differs_from_the_markup_by_one_character_is_never_published() {
@@ -596,6 +615,26 @@ class Test_Citecue_Folder_Index_Lifecycle extends Citecue_Folder_Index_Test_Case
 		$this->assertSame( 'publish', $after->post_status );
 		$this->assertSame( $before->post_modified_gmt, $after->post_modified_gmt );
 		$this->assertSame( array(), Citecue_Folder_Index::index_pages() );
+	}
+
+	/**
+	 * An empty folder draft that was published once (the customer published
+	 * it, then drafted it) gets no block and stays a draft.
+	 *
+	 * @return void
+	 */
+	public function test_the_upgrade_leaves_an_empty_folder_page_the_customer_published_then_drafted_alone() {
+		$fixture = $this->create_legacy_site();
+		wp_update_post( array( 'ID' => $fixture['folder'], 'post_status' => 'publish' ) );
+		wp_update_post( array( 'ID' => $fixture['folder'], 'post_status' => 'draft' ) );
+
+		Citecue_Folder_Index_Lifecycle::maybe_upgrade();
+
+		$folder = get_post( $fixture['folder'] );
+		$this->assertSame( '', $folder->post_content );
+		$this->assertSame( 'draft', $folder->post_status );
+		$this->assertSame( array(), Citecue_Folder_Index::index_pages() );
+		$this->assertNotFalse( get_option( Citecue_Folder_Index_Lifecycle::UPGRADED_OPTION ) );
 	}
 
 	/**
