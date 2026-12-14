@@ -421,8 +421,18 @@ class Test_Citecue_Folder_Index_Lifecycle extends Citecue_Folder_Index_Test_Case
 	 */
 	public function test_a_folder_page_the_customer_published_then_drafted_is_never_published() {
 		$folder = $this->create_folder_page( 'articles' );
-		wp_update_post( array( 'ID' => $folder, 'post_status' => 'publish' ) );
-		wp_update_post( array( 'ID' => $folder, 'post_status' => 'draft' ) );
+		wp_update_post(
+			array(
+				'ID'          => $folder,
+				'post_status' => 'publish',
+			)
+		);
+		wp_update_post(
+			array(
+				'ID'          => $folder,
+				'post_status' => 'draft',
+			)
+		);
 		$this->create_answer_page( $folder, 'answer-1', '2026-11-01 10:00:00' );
 
 		$this->end_request();
@@ -625,8 +635,18 @@ class Test_Citecue_Folder_Index_Lifecycle extends Citecue_Folder_Index_Test_Case
 	 */
 	public function test_the_upgrade_leaves_an_empty_folder_page_the_customer_published_then_drafted_alone() {
 		$fixture = $this->create_legacy_site();
-		wp_update_post( array( 'ID' => $fixture['folder'], 'post_status' => 'publish' ) );
-		wp_update_post( array( 'ID' => $fixture['folder'], 'post_status' => 'draft' ) );
+		wp_update_post(
+			array(
+				'ID'          => $fixture['folder'],
+				'post_status' => 'publish',
+			)
+		);
+		wp_update_post(
+			array(
+				'ID'          => $fixture['folder'],
+				'post_status' => 'draft',
+			)
+		);
 
 		Citecue_Folder_Index_Lifecycle::maybe_upgrade();
 
