@@ -695,6 +695,44 @@ class Test_Citecue_Ingest_Content extends Citecue_Test_Case {
 	}
 
 	/**
+	 * The folder index finds Calendar items by this meta key, not by a LIKE on
+	 * the source.
+	 *
+	 * @return void
+	 */
+	public function test_a_calendar_source_marks_a_post_as_calendar() {
+		$id = $this->push( array( 'source' => 'citecue_calendar:art_1' ) )->get_data()['post_id'];
+
+		$this->assertSame( '1', get_post_meta( $id, '_citecue_calendar', true ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_a_calendar_source_marks_a_page_as_calendar() {
+		$id = $this->push(
+			array(
+				'type'   => 'page',
+				'source' => 'citecue_calendar:art_2',
+			)
+		)->get_data()['post_id'];
+
+		$this->assertSame( 'page', get_post_type( $id ) );
+		$this->assertSame( '1', get_post_meta( $id, '_citecue_calendar', true ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_other_sources_and_no_source_are_not_calendar() {
+		$faq   = $this->push( array( 'source' => 'faq_pack:opp_42' ) )->get_data()['post_id'];
+		$plain = $this->push( array( 'external_id' => 'plain-1' ) )->get_data()['post_id'];
+
+		$this->assertSame( '', get_post_meta( $faq, '_citecue_calendar', true ) );
+		$this->assertSame( '', get_post_meta( $plain, '_citecue_calendar', true ) );
+	}
+
+	/**
 	 * @return void
 	 */
 	public function test_pushed_posts_are_attributed_to_an_administrator() {

@@ -81,6 +81,7 @@ WordPress verifies the state, then server-to-server:
   | `body_blocks` | "Enrich page metadata" is on | Sends page-enhancement blocks on `/seo-head` |
   | `seo_head_baseline` | "Enrich page metadata" is on | Sends site-wide identity metadata for pages with none |
   | `publish_live` | **Maximum status** is Published | Defaults Calendar pushes to `status: publish` instead of a draft |
+  | `folder_index` | Always, in this build | Tells CiteCue the folder index is available. Sent with the self-refresh after an update, and never a Reconnect trigger |
 
   `publish_live` follows the Maximum status setting rather than having a checkbox of its own, so it can never claim more than the plugin enforces. Draft and Pending both send `false`. The cap still decides every push.
 
@@ -213,6 +214,15 @@ WP-Cron: citecue_report_drain
 - **Concurrency.** Every mark bumps a per-post generation. A run captures it and only clears or backs off the entry if it is unchanged, so a change made while a report is in flight is never lost.
 - **Outcomes.** 2xx clears the entry (and, unless `ignored`, records the `edited` value and permalink sent); 400 and 404 clear it; 401, 403, 408, 429, any 5xx, a timeout or a network error keep it and retry after 1, 5, 15, then 30 minutes (up to 30% jitter, `Retry-After` as a floor, 1 hour cap). After the fourth retry the report is dropped and counted in `citecue_report_given_up`, which Settings → CiteCue shows beside the connection status. A run stops on 401, 403, 408, 429, other 5xx and transport errors; `503 busy` defers only that post.
 - **Housekeeping.** Disconnecting clears pending marks and stored delete reports; deactivating clears the cron event; uninstalling removes the options and the `_citecue_report_*` / `_citecue_reported_*` meta. On multisite, uninstalling removes the reporter's bookkeeping (options and post meta) only for the site the uninstall runs on, because those live in each site's own tables; the per-user dismissal records are cleared for every site.
+
+## Folder index
+
+The `citecue/folder-index` block lists the pages in the folder CiteCue publishes into (for example `/articles/`). It is rendered live from WordPress data when the folder page is viewed: published child pages, plus, on the current folder only, published posts carrying `_citecue_calendar`. The plugin sets that meta at ingest on posts and pages whose `source` starts with `citecue_calendar:`, and the 1.10.0 upgrade backfills it. Newest first, 20 per page, `?citecue_page=N`; page N's canonical is itself and page 1's is bare. A folder with nothing to list answers 404 until something is published.
+
+- The plugin publishes a folder page only when it has something to list, and only if it is still the untouched draft the plugin created (content exactly the block markup, not in `citecue_index_pages`). A draft or page the customer edited, drafted, trashed or published is left alone.
+- To turn the index off, the customer switches the folder page to Draft. Trashing it is not an off switch: WordPress renames a trashed page's slug to `<slug>__trashed`, which moves every child page to `/<slug>__trashed/<child>/`, and a permanent delete moves the children to the site root.
+- Deactivating the plugin puts published index pages back to draft and records them in `citecue_index_parked`; reactivating restores those that are still drafts.
+- Options: `citecue_index_pages` lists folder pages the plugin has published as an index, and such a page is never published again. `citecue_index_parked` is the deactivation list above. `citecue_folder_index_upgraded` marks that the 1.10.0 upgrade finished its sweep. Uninstall deletes all three.
 
 ## WooCommerce
 

@@ -3,7 +3,7 @@
  * Plugin Name:       CiteCue AI Auto-Fix
  * Plugin URI:        https://github.com/citecue/wordpress-plugin
  * Description:       Serves CiteCue-optimized versions of your pages to AI bots and crawlers, adds CiteCue's enriched SEO metadata to your live pages, and lets CiteCue publish brand-building content to WordPress.
- * Version:           1.9.0
+ * Version:           1.10.0
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            CiteCue
@@ -138,7 +138,7 @@ if ( defined( 'CITECUE_VERSION' ) ) {
 	return;
 }
 
-define( 'CITECUE_VERSION', '1.9.0' );
+define( 'CITECUE_VERSION', '1.10.0' );
 define( 'CITECUE_PLUGIN_FILE', __FILE__ );
 define( 'CITECUE_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 
@@ -154,6 +154,9 @@ require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-llms-txt.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-status-reporter.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-managed-content.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-page-folders.php';
+require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-folder-index.php';
+require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-folder-index-front.php';
+require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-folder-index-lifecycle.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-ingest.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-admin.php';
 require_once CITECUE_PLUGIN_DIR . 'includes/class-citecue-plugin.php';

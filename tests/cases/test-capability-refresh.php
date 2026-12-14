@@ -47,6 +47,11 @@ class Test_Citecue_Capability_Refresh extends Citecue_Test_Case {
 		$this->assertNotContains( 'page_folders', $this->plugin->settings->active_delivery_capabilities() );
 	}
 
+	public function test_declares_folder_index_but_not_as_a_reconnect_capability() {
+		$this->assertTrue( $this->plugin->settings->declared_capabilities()['folder_index'] );
+		$this->assertNotContains( 'folder_index', $this->plugin->settings->active_delivery_capabilities() );
+	}
+
 	public function test_upgrade_from_page_folders_sends_moves_without_reconnect() {
 		$before = $this->plugin->settings->declared_capabilities();
 		unset( $before['page_move'] );
@@ -67,6 +72,29 @@ class Test_Citecue_Capability_Refresh extends Citecue_Test_Case {
 		$this->assertTrue( $body['capabilities']['page_folders'] );
 		$this->assertTrue( $body['capabilities']['page_move'] );
 		$this->assertNotContains( 'page_move', $this->plugin->settings->active_delivery_capabilities() );
+		$this->assertSame( CITECUE_VERSION, $this->plugin->settings->get( 'capabilities_sent_version' ) );
+	}
+
+	public function test_upgrade_from_1_9_0_declares_folder_index_without_reconnect() {
+		$before = $this->plugin->settings->declared_capabilities();
+		unset( $before['folder_index'] );
+		$this->plugin->settings->update(
+			array(
+				'capabilities_sent_version' => '1.9.0',
+				'capabilities_sent_hash'    => Citecue_Connect::capabilities_hash( $before ),
+			)
+		);
+
+		$this->plugin->connect->maybe_schedule_capability_refresh();
+		$this->assertNotFalse( wp_next_scheduled( Citecue_Connect::REFRESH_HOOK ) );
+		$this->http->queue( 'capabilities', 200, '{"ok":true}' );
+		$this->plugin->connect->refresh_capabilities();
+
+		$request = $this->http->last( 'capabilities' );
+		$body    = json_decode( $request['args']['body'], true );
+		$this->assertTrue( $body['capabilities']['folder_index'] );
+		$this->assertTrue( $body['capabilities']['page_folders'] );
+		$this->assertNotContains( 'folder_index', $this->plugin->settings->active_delivery_capabilities() );
 		$this->assertSame( CITECUE_VERSION, $this->plugin->settings->get( 'capabilities_sent_version' ) );
 	}
 

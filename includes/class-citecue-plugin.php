@@ -104,6 +104,8 @@ final class Citecue_Plugin {
 		( new Citecue_Proxy( $this ) )->register();
 		( new Citecue_Seo_Head( $this ) )->register();
 		( new Citecue_Ingest( $this ) )->register();
+		( new Citecue_Folder_Index_Front() )->register();
+		( new Citecue_Folder_Index_Lifecycle() )->register();
 
 		if ( is_admin() ) {
 			( new Citecue_Admin( $this ) )->register();
@@ -188,6 +190,8 @@ final class Citecue_Plugin {
 		// capability map reaches CiteCue from WP-Cron, not a visitor's request.
 		$this->connect->maybe_schedule_capability_refresh();
 
+		Citecue_Folder_Index_Lifecycle::maybe_upgrade();
+
 		if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
 			wp_schedule_event( time() + MINUTE_IN_SECONDS, 'daily', self::CRON_HOOK );
 		}
@@ -225,9 +229,10 @@ final class Citecue_Plugin {
 	/**
 	 * Activation: schedule the sync and pre-generate the ingest secret.
 	 *
+	 * @param bool $network_wide Whether a multisite network activation.
 	 * @return void
 	 */
-	public static function activate() {
+	public static function activate( $network_wide = false ) {
 		if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
 			wp_schedule_event( time() + MINUTE_IN_SECONDS, 'daily', self::CRON_HOOK );
 		}
@@ -237,14 +242,47 @@ final class Citecue_Plugin {
 
 		// Marks left from before a deactivation get their drain back.
 		self::instance()->reporter->ensure_drain_scheduled();
+
+		// Index pages drafted by the last deactivation come back.
+		self::for_each_site( $network_wide, array( 'Citecue_Folder_Index_Lifecycle', 'unpark' ) );
+	}
+
+	/**
+	 * Runs a callback on this site, or on every site of the network for a
+	 * network-wide (de)activation.
+	 *
+	 * @param bool     $network_wide Whether the (de)activation is network-wide.
+	 * @param callable $callback     Callback, no arguments.
+	 * @return void
+	 */
+	private static function for_each_site( $network_wide, $callback ) {
+		if ( ! $network_wide || ! is_multisite() ) {
+			call_user_func( $callback );
+			return;
+		}
+		$sites = get_sites(
+			array(
+				'fields' => 'ids',
+				'number' => 0,
+			)
+		);
+		foreach ( $sites as $site_id ) {
+			switch_to_blog( (int) $site_id );
+			try {
+				call_user_func( $callback );
+			} finally {
+				restore_current_blog();
+			}
+		}
 	}
 
 	/**
 	 * Deactivation: clear the cron.
 	 *
+	 * @param bool $network_wide Whether a multisite network deactivation.
 	 * @return void
 	 */
-	public static function deactivate() {
+	public static function deactivate( $network_wide = false ) {
 		wp_clear_scheduled_hook( self::CRON_HOOK );
 		// Pending status reports stay marked on their posts; activate() and the
 		// daily sync schedule the drain again, and they are sent then.
@@ -255,5 +293,8 @@ final class Citecue_Plugin {
 		// arguments match the ones passed, and every one of these carries its
 		// own URL, so an argument-less call would clear none of them.
 		wp_unschedule_hook( Citecue_Seo_Head::REFRESH_HOOK );
+
+		// Without the plugin the index block renders nothing: draft the pages.
+		self::for_each_site( $network_wide, array( 'Citecue_Folder_Index_Lifecycle', 'park' ) );
 	}
 }

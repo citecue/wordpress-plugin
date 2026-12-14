@@ -66,6 +66,7 @@ require $citecue_tests_dir . '/includes/bootstrap.php';
 require_once __DIR__ . '/includes/class-citecue-http-mock.php';
 require_once __DIR__ . '/includes/class-citecue-woocommerce-stub.php';
 require_once __DIR__ . '/includes/class-citecue-test-case.php';
+require_once __DIR__ . '/includes/class-citecue-folder-index-test-case.php';
 
 // Whether WooCommerce "exists" is a process-wide fact (class_exists), so the
 // stub is switched on for a whole run rather than per test — otherwise the

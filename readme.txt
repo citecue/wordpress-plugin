@@ -4,7 +4,7 @@ Tags: ai, ai-crawlers, gptbot, ai-seo, woocommerce
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.9.0
+Stable tag: 1.10.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -142,6 +142,9 @@ Yes. Store pages (cart, checkout, account, all WooCommerce endpoints) are never 
 
 == Upgrade Notice ==
 
+= 1.10.0 =
+Your CiteCue folder now lists its published pages once there is something to list. Nothing to reconfigure.
+
 = 1.9.0 =
 CiteCue can now verify Page placement and redirects, and automatically move eligible draft, pending or private Pages with your permission. Pages with conflicts or local edits stay in place.
 
@@ -185,6 +188,9 @@ Adds enriched page metadata for live pages. Existing connections need one reconn
 The plugin folder is now citecue-ai-auto-fix. If you installed 1.0.0 by uploading the zip from GitHub, delete the old citecue folder after updating — your settings and connection are stored in the database and carry over untouched.
 
 == Changelog ==
+
+= 1.10.0 =
+* Your CiteCue folder (for example /articles/) now shows an index of its published pages once there is something to list. To turn it off, switch that page to Draft in WordPress. Don't trash or delete it: that moves the pages under it to new addresses.
 
 = 1.9.0 =
 * CiteCue can now place eligible WordPress Pages in your chosen folder and verify that the Page and its old-address redirects were saved correctly.
